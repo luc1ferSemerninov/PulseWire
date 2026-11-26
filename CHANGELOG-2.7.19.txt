@@ -1,0 +1,22 @@
+PulseWire 2.7.19
+=================
+
+FIXED
+- Removed hardcoded Google STUN endpoints. No DNS spam for stun.l.google.com / stun1.l.google.com on isolated/Radmin networks.
+- Host update discovery is live and accepts both update\ and server-update\ layouts.
+- Manual update checks run in Electron main process, avoiding renderer CORS / Failed to fetch false negatives.
+- OWNER takeover modal is made inert after closing and keyboard focus is restored, preventing the hidden password field from swallowing all typing.
+- Mic-gain scale changed from 0..500 to 0..100 with the exact same coefficient: 50%=x1.00 and 100%=x2.00. Old values migrate automatically and scale version is stored durably.
+- Settings-file writes are serialized. Theme/accent, devices, microphone processing, gain, master output, stream defaults, stream audio, scales, hotkeys, favorite/last server and per-user volumes are persisted.
+
+MIC / WIND KILL
+- Deep mode renamed/retuned as WIND KILL.
+- WebRTC AGC is disabled in WIND KILL so wind is not amplified.
+- Cascaded 220 Hz + 300 Hz high-pass, 6.5 kHz low-pass.
+- Strong adaptive spectral subtraction plus strict speech VAD and hard output gate.
+- Existing Deep users are migrated to >=90% suppression automatically.
+- This mode is intentionally aggressive and may clip quiet syllable endings.
+
+TRANSPORT
+- AUTO remains hybrid: direct P2P candidates and TURN relay candidates coexist in the same PeerConnection for both voice and screen sharing.
+- If TURN is unavailable AUTO remains usable over P2P.

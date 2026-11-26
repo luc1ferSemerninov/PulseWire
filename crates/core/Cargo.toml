@@ -1,0 +1,29 @@
+[package]
+name = "pulsewire-core"
+description = "PulseWire host: WebSocket signalling, rooms, chat, moderation, Artillery game engine and embedded TURN relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+tokio.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+rand.workspace = true
+base64.workspace = true
+hex.workspace = true
+sha1.workspace = true
+anyhow.workspace = true
+futures-util.workspace = true
+indexmap.workspace = true
+regex.workspace = true
+scrypt = { version = "0.11", default-features = false }
+subtle = "2"
+turn = "0.10"
+webrtc-util = { version = "0.11", default-features = false, features = ["conn", "vnet"] }
+if-addrs = "0.13"
+tower-http = { version = "0.5", features = ["cors"] }
+tokio-util = { version = "0.7", features = ["io"] }

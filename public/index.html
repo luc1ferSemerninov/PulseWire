@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0b1020" />
+  <title>PulseWire</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="bootSplash" class="boot-splash" role="status" aria-live="polite">
+    <div class="boot-splash-card">
+      <div class="boot-logo">PW</div>
+      <div class="boot-copy">
+        <strong>PulseWire</strong>
+        <span id="bootSplashText">Загружаю профиль и настройки…</span>
+        <div class="boot-progress"><i id="bootSplashProgress"></i></div>
+      </div>
+      <div class="boot-spinner" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">PW</div>
+        <div>
+          <strong>PulseWire</strong>
+          <span>Voice · Server Relay</span>
+        </div>
+      </div>
+
+      <button id="createRoomButton" class="primary wide">
+        <span class="button-icon">+</span>
+        Создать комнату
+      </button>
+
+      <div class="section-title">
+        <span>Активные комнаты</span>
+        <button id="refreshRoomsButton" class="ghost-icon" title="Обновить">↻</button>
+      </div>
+      <div id="roomList" class="room-list"></div>
+
+      <div class="sidebar-footer">
+        <div class="network-dot"></div>
+        <div>
+          <strong id="socketState">Signalling</strong>
+          <span id="socketHint">Подключение…</span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-panel">
+      <header class="topbar">
+        <div class="room-heading">
+          <div id="roomBadge" class="room-badge">#</div>
+          <div>
+            <h1 id="roomTitle">Не в комнате</h1>
+            <div class="room-meta">
+              <span id="roomSubtitle">Выбери комнату слева или создай новую</span>
+              <span id="connectionSummary" class="connection-pill">Ожидание</span>
+              <button id="roomTransportButton" class="connection-pill transport-toggle" type="button" hidden>AUTO HYBRID</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <button id="takeOwnerButton" class="secondary owner-takeover-button" type="button" hidden>♛ Забрать OWNER</button>
+          <button id="roomManageButton" class="icon-button" title="Управление комнатой" hidden>🛡</button>
+          <button id="networkButton" class="icon-button" title="Сменить сервер">⇄</button>
+          <button id="settingsButton" class="icon-button" title="Настройки">⚙</button>
+        </div>
+      </header>
+
+      <section id="stage" class="stage empty">
+        <div id="emptyStage" class="empty-stage">
+          <div class="empty-orbit">
+            <div class="empty-logo">PW</div>
+          </div>
+          <h2>Комната ждёт людей</h2>
+          <p>По умолчанию голос и экран идут через PulseWire Host. Владелец комнаты может переключить маршрут на прямое P2P.</p>
+          <button id="emptyCreateButton" class="primary">Создать комнату</button>
+        </div>
+
+        <div id="screenGrid" class="screen-grid"></div>
+        <div id="voiceGrid" class="voice-grid"></div>
+      </section>
+
+      <footer class="control-dock">
+        <button id="profileButton" class="self-card profile-button" type="button" title="Изменить профиль">
+          <div id="selfAvatar" class="avatar small-avatar">?</div>
+          <div class="self-info">
+            <strong id="selfName">Гость</strong>
+            <span id="selfState">Не подключён</span>
+          </div>
+        </button>
+
+        <div class="call-controls">
+          <button id="muteButton" class="control-button icon-control" disabled title="Микрофон" aria-label="Микрофон"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></button>
+          <button id="deafenButton" class="control-button icon-control" disabled title="Наушники / звук" aria-label="Наушники / звук"><svg viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><path d="M18 19c0 1.7-1.3 3-3 3h-1"/><rect x="3" y="13" width="4" height="7" rx="2"/><rect x="17" y="13" width="4" height="7" rx="2"/></svg></button>
+          <button id="screenButton" class="control-button icon-control accent" disabled title="Демонстрация экрана" aria-label="Демонстрация экрана"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 22h8M12 18v4"/></svg></button>
+          <button id="leaveButton" class="control-button icon-control danger" disabled title="Выйти из комнаты" aria-label="Выйти из комнаты"><svg viewBox="0 0 24 24"><path d="M10 17l5-5-5-5M15 12H3"/><path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5"/></svg></button>
+        </div>
+
+        <div class="quality-card">
+          <div><span>Links</span><strong id="peerCount">0</strong></div>
+          <div><span>RTT</span><strong id="averageRtt">—</strong></div>
+          <div><span>Route</span><strong id="routeType">—</strong></div>
+        </div>
+      </footer>
+    </main>
+
+    <aside class="members-panel">
+      <div class="side-tabs">
+        <button id="membersTabButton" class="side-tab active"><span class="side-tab-label">Участники</span><span id="memberCount" class="side-tab-count">0/8</span></button>
+        <button id="chatTabButton" class="side-tab"><span class="side-tab-label">Чат</span><span id="chatUnreadBadge" class="unread-badge" hidden></span></button>
+        <button id="gamesTabButton" class="side-tab"><span class="side-tab-label">Игры</span><span id="gameLiveBadge" class="game-live-badge" hidden>LIVE</span></button>
+      </div>
+      <div id="membersPane" class="side-pane active">
+        <div id="memberList" class="member-list"></div>
+        <div class="tips-card">
+          <strong>Server Relay</strong>
+          <p>Голос и экран принудительно идут через TURN на PulseWire Host. Прямой P2P отключён.</p>
+        </div>
+      </div>
+      <div id="chatPane" class="side-pane chat-pane">
+        <div id="chatMessages" class="chat-messages"><div class="panel-empty">Войди в комнату, чтобы писать.</div></div>
+        <div id="chatTyping" class="chat-typing"></div>
+        <div class="chat-composer">
+          <textarea id="chatInput" maxlength="1200" rows="2" placeholder="Сообщение в комнату" disabled></textarea>
+          <button id="chatSendButton" class="primary" disabled title="Отправить">➤</button>
+        </div>
+      </div>
+      <div id="gamesPane" class="side-pane games-pane">
+        <div id="gamesPaneContent" class="games-pane-content"></div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="connectionModal" class="modal-backdrop visible">
+    <div class="modal-card connect-modal">
+      <div class="modal-head"><div><span class="eyebrow">СЕРВЕР</span><h2>Подключение к PulseWire</h2></div></div>
+      <label class="field-label" for="signalHostInput">Адрес сервера</label>
+      <div class="server-input-row">
+        <input id="signalHostInput" placeholder="voice.example.kz или 203.0.113.10" autocomplete="off" spellcheck="false" />
+        <button id="toggleFavoriteServerButton" class="secondary server-favorite-toggle" type="button" title="Добавить сервер в избранное" aria-label="Добавить сервер в избранное">☆</button>
+      </div>
+      <div class="favorite-servers-block">
+        <div class="favorite-servers-head"><strong>Избранные серверы</strong><span>Последний адрес тоже запоминается автоматически</span></div>
+        <div id="favoriteServersList" class="favorite-servers-list"></div>
+      </div>
+      <p id="networkStatusText" class="network-status">Выбери сохранённый сервер или введи новый адрес.</p>
+      <div class="network-actions">
+        <button id="connectHostButton" class="primary wide">Подключиться</button>
+        <button id="becomeHostButton" class="secondary wide" type="button">Стать хостом</button>
+      </div>
+      <div id="localHostHint" class="local-host-hint" hidden></div>
+    </div>
+  </div>
+
+  <div id="profileModal" class="modal-backdrop">
+    <div class="modal-card profile-modal-card">
+      <div class="modal-head">
+        <div><span class="eyebrow">ПРОФИЛЬ</span><h2>Как тебя показывать?</h2></div>
+        <button class="ghost-icon close-modal" data-close="profileModal">×</button>
+      </div>
+      <label class="field-label" for="displayNameInput">Имя</label>
+      <input id="displayNameInput" maxlength="28" placeholder="Например, Дима" autocomplete="nickname" />
+      <label class="field-label avatar-pack-label">Готовые аватарки</label>
+      <div id="avatarPack" class="avatar-pack" aria-label="Готовые аватарки"></div>
+      <label class="field-label custom-avatar-label">Своя аватарка</label>
+      <div class="custom-avatar-editor">
+        <button id="customAvatarPreview" class="custom-avatar-preview" type="button" title="Использовать свою аватарку"><span>+</span></button>
+        <div class="custom-avatar-copy"><strong>Загрузить свою картинку</strong><span id="customAvatarState">PNG / JPG / WebP · до 8 МБ</span><div class="custom-avatar-actions"><button id="chooseCustomAvatarButton" class="secondary" type="button">Выбрать файл</button><button id="removeCustomAvatarButton" class="ghost-button" type="button" disabled>Убрать</button></div></div>
+        <input id="customAvatarInput" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+      </div>
+      <p class="profile-hint">Картинка обрезается квадратом и локально сжимается до 256×256 WebP. На сервер уходит только маленькая версия аватара.</p>
+      <div class="modal-actions">
+        <button class="secondary close-modal" data-close="profileModal">Отмена</button>
+        <button id="saveProfileButton" class="primary">Сохранить профиль</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="participantProfileModal" class="modal-backdrop">
+    <div class="modal-card participant-profile-modal-card">
+      <div class="modal-head">
+        <div><span class="eyebrow">УЧАСТНИК</span><h2 id="participantProfileName">Профиль</h2></div>
+        <button class="ghost-icon close-modal" data-close="participantProfileModal">×</button>
+      </div>
+      <div class="participant-profile-hero">
+        <div id="participantProfileAvatar" class="participant-profile-avatar avatar">?</div>
+        <div class="participant-profile-copy">
+          <strong id="participantProfileRole">Участник</strong>
+          <span id="participantProfileStatus">В комнате</span>
+          <code id="participantProfileId"></code>
+        </div>
+      </div>
+      <div id="participantProfileActions" class="participant-profile-actions">
+        <label id="participantProfileVolumeWrap" class="profile-volume-row"><span>Громкость</span><input id="participantProfileVolume" type="range" min="0" max="300" step="5" value="100"/><output id="participantProfileVolumeValue">100%</output></label>
+        <div class="profile-action-grid">
+          <button id="participantProfileMuteButton" class="secondary" type="button">Отключить локально</button>
+          <button id="participantProfileWatchButton" class="secondary" type="button" hidden>Смотреть стрим</button>
+          <button id="participantProfileCopyIdButton" class="ghost-button" type="button">Копировать ID</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="createRoomModal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow">НОВАЯ КОМНАТА</span>
+          <h2>Создать голосовую комнату</h2>
+        </div>
+        <button class="ghost-icon close-modal" data-close="createRoomModal">×</button>
+      </div>
+      <label class="field-label" for="roomNameInput">Название</label>
+      <input id="roomNameInput" maxlength="42" placeholder="Вечерний созвон" />
+      <label class="toggle-row room-private-toggle">
+        <div><strong>Закрытая комната</strong><span>При входе потребуется пароль</span></div>
+        <input id="createPrivateToggle" type="checkbox" />
+      </label>
+      <div id="createPasswordWrap" hidden>
+        <label class="field-label" for="roomPasswordInput">Пароль</label>
+        <input id="roomPasswordInput" type="password" maxlength="72" placeholder="Минимум 4 символа" autocomplete="new-password" />
+      </div>
+      <p class="room-create-hint">Это временная комната: она исчезнет, когда выйдет последний участник. Постоянные комнаты задаются на хосте и всегда остаются в списке.</p>
+      <div class="modal-actions">
+        <button class="secondary close-modal" data-close="createRoomModal">Отмена</button>
+        <button id="confirmCreateRoomButton" class="primary">Создать и войти</button>
+      </div>
+    </div>
+  </div>
+
+
+  <div id="roomPasswordModal" class="modal-backdrop">
+    <div class="modal-card compact-modal password-modal">
+      <div class="modal-icon">🔒</div>
+      <h2 id="roomPasswordTitle">Закрытая комната</h2>
+      <p>Введи пароль для входа.</p>
+      <input id="roomJoinPasswordInput" type="password" maxlength="72" placeholder="Пароль комнаты" autocomplete="current-password" />
+      <div class="modal-actions password-actions">
+        <button class="secondary close-modal" data-close="roomPasswordModal">Отмена</button>
+        <button id="confirmRoomPasswordButton" class="primary">Войти</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="roomManageModal" class="modal-backdrop">
+    <div class="modal-card settings-modal room-manage-modal">
+      <div class="modal-head">
+        <div><span class="eyebrow">МОДЕРАЦИЯ</span><h2>Управление комнатой</h2></div>
+        <button class="ghost-icon close-modal" data-close="roomManageModal">×</button>
+      </div>
+      <label class="field-label" for="manageRoomNameInput">Название</label>
+      <input id="manageRoomNameInput" maxlength="42" />
+      <label class="toggle-row">
+        <div><strong>Закрыть вход</strong><span>Новые участники не смогут войти, пока комната заблокирована</span></div>
+        <input id="manageRoomLockedToggle" type="checkbox" />
+      </label>
+      <div id="ownerPasswordSettings">
+        <label class="field-label" for="manageRoomPasswordInput">Пароль комнаты</label>
+        <input id="manageRoomPasswordInput" type="password" maxlength="72" placeholder="Новый пароль (пусто = не менять)" autocomplete="new-password" />
+        <div class="password-manage-row"><p class="room-create-hint">Старый пароль сервер не показывает. Введи новый или убери защиту отдельно.</p><button id="removeRoomPasswordButton" class="secondary" type="button">Убрать пароль</button></div>
+      </div>
+      <div class="modal-actions">
+        <button id="closeRoomButton" class="danger-button">Закрыть комнату</button>
+        <button id="applyRoomManageButton" class="primary">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="settingsModal" class="modal-backdrop settings-backdrop">
+    <div class="modal-card settings-hub-modal">
+      <aside class="settings-hub-nav">
+        <div class="settings-hub-brand"><span class="eyebrow">НАСТРОЙКИ</span><strong>PulseWire</strong></div>
+        <button type="button" class="settings-nav-item active" data-settings-tab="appearance">Оформление</button>
+        <button type="button" class="settings-nav-item" data-settings-tab="voice">Голос и звук</button>
+        <button type="button" class="settings-nav-item" data-settings-tab="chat">Чат</button>
+        <button type="button" class="settings-nav-item" data-settings-tab="stream">Трансляция</button>
+        <button type="button" class="settings-nav-item" data-settings-tab="hotkeys">Хоткеи</button>
+        <button type="button" class="settings-nav-item" data-settings-tab="updates">Обновления</button>
+        <div class="settings-nav-spacer"></div>
+        <button type="button" class="settings-nav-item subtle" id="settingsProfileButton">Профиль</button>
+      </aside>
+
+      <section class="settings-hub-content">
+        <div class="settings-hub-topbar">
+          <div><span class="eyebrow">PULSEWIRE</span><h2 id="settingsPageTitle">Оформление</h2></div>
+          <button class="ghost-icon close-modal" data-close="settingsModal">×</button>
+        </div>
+        <div class="settings-hub-scroll">
+          <div class="settings-pane active" data-settings-pane="appearance">
+            <div class="settings-page-intro"><h3>Оформление</h3><p>Темы и масштаб работают только на этом клиенте.</p></div>
+            <section class="settings-section appearance-settings">
+              <div id="themeGrid" class="theme-grid"></div>
+              <div class="theme-accent-editor">
+                <div><strong>Цвет темы</strong><span>Оставляет характер выбранной темы, но меняет её основной акцент.</span></div>
+                <div class="theme-accent-controls">
+                  <input id="themeAccentInput" type="color" value="#6d5dfc" title="Цвет темы" />
+                  <div id="themeAccentPresets" class="theme-accent-presets">
+                    <button type="button" data-accent="#8b5cf6" style="--swatch:#8b5cf6" title="Фиолетовый"></button>
+                    <button type="button" data-accent="#ef3340" style="--swatch:#ef3340" title="Красный"></button>
+                    <button type="button" data-accent="#21f67a" style="--swatch:#21f67a" title="Зелёный"></button>
+                    <button type="button" data-accent="#21d9ff" style="--swatch:#21d9ff" title="Голубой"></button>
+                    <button type="button" data-accent="#ff78bd" style="--swatch:#ff78bd" title="Розовый"></button>
+                  </div>
+                  <button id="resetThemeAccentButton" class="ghost-button" type="button">Как в теме</button>
+                </div>
+              </div>
+              <div id="themeSoundSetting" class="range-setting theme-sound-setting" hidden>
+                <div class="range-setting-head"><div><strong>Громкость мяука</strong><span>Только для темы «Настина»</span></div><output id="themeSoundValue">18%</output></div>
+                <input id="themeSoundSlider" type="range" min="0" max="60" step="2" value="18" />
+              </div>
+            </section>
+            <div class="settings-card">
+              <div class="range-setting-head"><div><strong>Масштаб интерфейса</strong><span>Масштабирует всё окно приложения</span></div><output id="uiScaleValue">100%</output></div>
+              <input id="uiScaleSlider" type="range" min="80" max="140" step="5" value="100" />
+            </div>
+          </div>
+
+          <div class="settings-pane" data-settings-pane="voice">
+            <div class="settings-page-intro"><h3>Голос и звук</h3><p>Микрофон, вывод и локальная обработка речи. Без специальных режимов для сторонних виртуальных устройств.</p></div>
+            <div class="settings-card">
+              <label class="field-label" for="micSelect">Микрофон</label>
+              <select id="micSelect"></select>
+              <label class="field-label" for="speakerSelect">Устройство вывода</label>
+              <select id="speakerSelect"></select>
+              <div class="mic-test-row"><div><strong>Проверка динамиков</strong><span id="speakerTestState">Короткий тестовый сигнал через выбранное устройство.</span></div><button id="speakerTestButton" class="secondary">Проверить звук</button></div>
+            </div>
+            <div class="settings-card">
+              <div class="meter-block"><div class="meter-head"><span>Уровень микрофона</span><span id="micLevelText">0%</span></div><div class="meter"><div id="micLevelBar" class="meter-fill"></div></div></div>
+              <div class="mic-test-row"><div><strong>Проверка микрофона</strong><span id="micTestState">Слушаешь именно тот поток, который уходит в звонок.</span></div><button id="micTestButton" class="secondary">Прослушать свой микрофон</button></div>
+              <div class="range-setting"><div class="range-setting-head"><div><strong>Усиление микрофона</strong><span>0% = выкл. · 50% = обычный уровень · 100% = усиление ×2</span></div><output id="micGainValue">50% · ×1.00</output></div><input id="micGainSlider" type="range" min="0" max="100" step="2" value="50" /></div>
+              <div class="range-setting"><div class="range-setting-head"><div><strong>Общая громкость</strong><span>Мастер-громкость собеседников и стримов</span></div><output id="masterOutputValue">100%</output></div><input id="masterOutputSlider" type="range" min="0" max="100" step="5" value="100" /></div>
+              <label class="toggle-row control-sounds-toggle"><div><strong>Звуки управления</strong><span>Короткие сигналы при включении и выключении микрофона и звука.</span></div><input id="controlSoundsToggle" type="checkbox" checked /></label>
+            </div>
+            <div class="settings-card">
+              <div class="audio-mode-row"><div><strong>Очистка микрофона</strong><span>Стандарт сохраняет голос естественнее. WIND KILL режет ветер/вентилятор максимально жёстко: HPF 220/300 Гц, WebRTC NS, спектральное подавление и hard voice gate. Тихие окончания слов может подрезать намеренно.</span></div><select id="noiseSuppressionMode"><option value="standard">Стандарт · голос без жести</option><option value="deep">WIND KILL · ветер / вентилятор · максимально жёстко</option><option value="raw">Без обработки</option></select></div>
+              <div id="noiseGateSetting" class="range-setting"><div class="range-setting-head"><div><strong>Сила подавления</strong><span>Регулирует остаточное подавление PulseDenoise. Для WIND KILL при выборе режима автоматически ставится минимум 90%.</span></div><output id="noiseGateValue">60%</output></div><input id="noiseGateSlider" type="range" min="0" max="100" step="5" value="60" /></div>
+              <div id="denoiseStatus" class="audio-processing-status"><span class="status-dot"></span><span>PulseDenoise работает локально · WebRTC NS + адаптивный residual denoiser</span></div>
+              <div class="toggle-list"><label class="toggle-row"><div><strong>Эхоподавление</strong><span>Оставь включённым при использовании колонок. Для наушников можно выключить.</span></div><input id="echoCancellationToggle" type="checkbox" checked /></label><label class="toggle-row"><div><strong>Выравнивание громкости</strong><span>Мягкая AGC от WebRTC. По умолчанию выключена, чтобы не поднимать фон.</span></div><input id="autoGainToggle" type="checkbox" /></label></div>
+            </div>
+            <div class="settings-sticky-actions"><button id="applyAudioSettingsButton" class="primary">Применить голосовые настройки</button></div>
+          </div>
+
+          <div class="settings-pane" data-settings-pane="chat">
+            <div class="settings-page-intro"><h3>Чат</h3><p>Наконец можно сделать текст размером для людей, а не для лабораторных мышей.</p></div>
+            <div class="settings-card">
+              <div class="range-setting-head"><div><strong>Масштаб чата</strong><span>Сообщения, имена, время и поле ввода</span></div><output id="chatScaleValue">125%</output></div>
+              <input id="chatScaleSlider" type="range" min="80" max="180" step="5" value="125" />
+              <div class="chat-scale-preview"><strong>Пример сообщения</strong><p>Так будет выглядеть обычный текст в чате. Да, теперь его можно читать без микроскопа.</p></div>
+            </div>
+          </div>
+
+          <div class="settings-pane" data-settings-pane="stream">
+            <div class="settings-page-intro"><h3>Трансляция</h3><p>Параметры трансляции через Chromium/WebRTC и локальный предпросмотр.</p></div>
+            <div class="settings-card settings-grid-2">
+              <div><label class="field-label" for="settingsScreenResolutionSelect">Разрешение</label><select id="settingsScreenResolutionSelect"><option value="source">Как у источника</option><option value="720p">1280×720</option><option value="1080p" selected>1920×1080</option><option value="1440p">2560×1440</option><option value="2160p">3840×2160</option></select></div>
+              <div><label class="field-label" for="settingsScreenFpsSelect">FPS</label><select id="settingsScreenFpsSelect"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="90">90 FPS</option><option value="120">120 FPS</option></select></div>
+              <div class="settings-grid-span"><div class="range-setting-head"><div><strong>Битрейт</strong><span>Можно поменять и во время активной трансляции через ⚙ Качество.</span></div><output id="settingsScreenBitrateValue">8 Мбит/с</output></div><input id="settingsScreenBitrateSlider" type="range" min="2" max="40" step="1" value="8" /></div>
+            </div>
+            <div class="settings-card stream-engine-card"><div><strong>Передача экрана</strong><span>Монитор передаёт системный звук Windows. При выборе отдельного окна PulseWire захватывает только звук приложения-владельца окна и его дочерних процессов. Аудио стрима не проходит через микрофонное шумоподавление.</span></div></div>
+            <div class="settings-card"><label class="toggle-row"><div><strong>Показывать свой стрим</strong><span>Если выключить, трансляция продолжится другим, но локальный предпросмотр исчезнет. Чужие трансляции никогда не открываются автоматически.</span></div><input id="ownStreamPreviewToggle" type="checkbox" checked /></label></div>
+          </div>
+
+          <div class="settings-pane" data-settings-pane="hotkeys">
+            <div class="settings-page-intro"><h3>Хоткеи</h3><p>Глобальные сочетания работают, даже когда PulseWire находится за игрой или браузером.</p></div>
+            <div class="settings-card hotkeys-card">
+              <div class="hotkey-row"><div><strong>Микрофон</strong><span>Включить / выключить микрофон</span></div><input class="hotkey-input" id="hotkeyMuteInput" data-hotkey-action="mute" readonly /></div>
+              <div class="hotkey-row"><div><strong>Звук</strong><span>Включить / выключить весь входящий звук</span></div><input class="hotkey-input" id="hotkeyDeafenInput" data-hotkey-action="deafen" readonly /></div>
+              <div class="hotkey-row"><div><strong>Демонстрация</strong><span>Запустить / остановить показ экрана</span></div><input class="hotkey-input" id="hotkeyScreenInput" data-hotkey-action="screen" readonly /></div>
+              <div class="hotkey-row"><div><strong>Игры</strong><span>Открыть вкладку игр или текущую партию</span></div><input class="hotkey-input" id="hotkeyGamesInput" data-hotkey-action="games" readonly /></div>
+              <div id="hotkeyStatus" class="hotkey-status">Кликни по сочетанию и нажми новое. Backspace сбрасывает на значение по умолчанию.</div>
+            </div>
+            <div class="settings-sticky-actions"><button id="resetHotkeysButton" class="secondary">Сбросить хоткеи</button></div>
+          </div>
+
+          <div class="settings-pane" data-settings-pane="updates">
+            <div class="settings-page-intro"><h3>Обновления</h3><p>Клиент получает обновление прямо с подключённого PulseWire Host и сам перезапускается.</p></div>
+            <div class="settings-card update-card">
+              <div class="update-version-row"><span>Текущая версия</span><strong id="updateCurrentVersion">—</strong></div>
+              <div class="update-version-row"><span>Версия на хосте</span><strong id="updateLatestVersion">—</strong></div>
+              <div class="update-version-row"><span>Сервер</span><code id="updateServerLabel">не подключён</code></div>
+              <p id="updateStatus" class="update-status">Подключись к хосту и проверь обновления.</p>
+              <div class="update-actions"><button id="checkUpdateButton" class="secondary">Проверить</button><button id="installUpdateButton" class="primary" disabled>Обновить и перезапустить</button></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div id="screenPickerModal" class="modal-backdrop">
+    <div class="modal-card screen-picker-modal">
+      <div class="modal-head">
+        <div><span class="eyebrow">ДЕМОНСТРАЦИЯ</span><h2 id="screenPickerTitle">Что показываем?</h2><p id="screenPickerSubtitle" class="screen-picker-subtitle">Выбери монитор или окно.</p></div>
+        <button class="ghost-icon close-modal" data-close="screenPickerModal">×</button>
+      </div>
+      <div class="screen-share-options quality-options-grid">
+        <label class="field-label" for="screenResolutionSelect">Разрешение</label>
+        <select id="screenResolutionSelect">
+          <option value="source">Как у источника</option>
+          <option value="720p">1280×720</option>
+          <option value="1080p" selected>1920×1080</option>
+          <option value="1440p">2560×1440</option>
+          <option value="2160p">3840×2160</option>
+        </select>
+
+        <label class="field-label" for="screenFpsSelect">Частота кадров</label>
+        <select id="screenFpsSelect">
+          <option value="30">30 FPS</option>
+          <option value="60" selected>60 FPS</option>
+          <option value="90">90 FPS</option>
+          <option value="120">120 FPS</option>
+        </select>
+
+        <label class="field-label" for="screenBitrateSlider">Битрейт</label>
+        <div class="stream-bitrate-row">
+          <input id="screenBitrateSlider" type="range" min="2" max="40" step="1" value="8" />
+          <output id="screenBitrateValue">8 Мбит/с</output>
+        </div>
+        <p class="screen-fps-hint">По умолчанию 1080p / 60 FPS / 8 Мбит/с. WebRTC старается использовать аппаратный H.264/VP9, держит разрешение и при нехватке канала в первую очередь снижает FPS, а не превращает картинку в мыло.</p>
+      </div>
+      <div id="screenSourceGrid" class="screen-source-picker"></div>
+      <label class="toggle-row compact-toggle"><div><strong>Выводить звук</strong><span>Весь экран: весь системный звук Windows. Окно: только звук выбранного приложения.</span></div><input id="shareSystemAudioToggle" type="checkbox" checked /></label>
+    </div>
+  </div>
+
+
+  <div id="streamSettingsModal" class="modal-backdrop">
+    <div class="modal-card stream-settings-modal">
+      <div class="modal-head">
+        <div><span class="eyebrow">LIVE STREAM</span><h2>Качество трансляции</h2></div>
+        <button class="ghost-icon close-modal" data-close="streamSettingsModal">×</button>
+      </div>
+      <p class="stream-live-hint">Меняется прямо во время трансляции. Перезапускать демонстрацию не нужно.</p>
+
+      <label class="field-label" for="liveScreenResolutionSelect">Разрешение</label>
+      <select id="liveScreenResolutionSelect">
+        <option value="source">Как у источника</option>
+        <option value="720p">1280×720</option>
+        <option value="1080p">1920×1080</option>
+        <option value="1440p">2560×1440</option>
+        <option value="2160p">3840×2160</option>
+      </select>
+
+      <label class="field-label" for="liveScreenFpsSelect">Частота кадров</label>
+      <select id="liveScreenFpsSelect">
+        <option value="30">30 FPS</option>
+        <option value="60">60 FPS</option>
+        <option value="90">90 FPS</option>
+        <option value="120">120 FPS</option>
+      </select>
+
+      <label class="field-label" for="liveScreenBitrateSlider">Битрейт</label>
+      <div class="stream-bitrate-row live-bitrate-row">
+        <input id="liveScreenBitrateSlider" type="range" min="2" max="40" step="1" value="8" />
+        <output id="liveScreenBitrateValue">8 Мбит/с</output>
+      </div>
+      <div id="actualScreenQuality" class="actual-stream-quality">Фактические параметры появятся после запуска трансляции.</div>
+
+      <div class="live-stream-actions">
+        <button id="liveChangeScreenSourceButton" class="secondary live-source-button" type="button">Выбрать другое окно</button>
+        <label class="toggle-row compact-toggle live-audio-toggle"><div><strong>Выводить звук</strong><span>Режим аудио выбирается автоматически по источнику трансляции.</span></div><input id="liveShareSystemAudioToggle" type="checkbox" checked /></label>
+        <p id="liveScreenAudioHint" class="stream-audio-hint"></p>
+      </div>
+
+      <div class="modal-actions">
+        <button class="secondary close-modal" data-close="streamSettingsModal">Закрыть</button>
+        <button id="applyLiveStreamSettingsButton" class="primary">Применить на лету</button>
+      </div>
+    </div>
+  </div>
+
+
+  <div id="ownerTakeoverModal" class="modal-backdrop">
+    <section class="modal-card compact-modal owner-takeover-modal">
+      <div class="modal-head"><div><span class="eyebrow">OWNER</span><h2>Забрать владельца комнаты</h2></div><button class="icon-button" data-close-modal="ownerTakeoverModal">×</button></div>
+      <label class="field-label" for="ownerTakeoverPasswordInput">Пароль владельца</label>
+      <input id="ownerTakeoverPasswordInput" type="password" autocomplete="off" placeholder="Введите пароль">
+      <p class="muted-copy">Пароль проверяет только PulseWire Host. В клиенте он не хранится.</p>
+      <button id="confirmOwnerTakeoverButton" class="primary" type="button">Забрать OWNER</button>
+    </section>
+  </div>
+
+  <div id="gameModal" class="modal-backdrop game-backdrop">
+    <div class="modal-card game-modal-card">
+      <div class="game-modal-head">
+        <div><span class="eyebrow">PULSEWIRE ARCADE</span><h2 id="gameModalTitle">Игра</h2><p id="gameModalSubtitle">Синхронизация через текущую голосовую комнату.</p></div>
+        <div class="game-modal-actions"><button id="gameRestartButton" class="secondary" hidden>Новая партия</button><button id="gameStopButton" class="secondary danger-outline" hidden>Закрыть игру</button><button class="ghost-icon close-modal" data-close="gameModal">×</button></div>
+      </div>
+      <div id="gameStage" class="game-stage"><div class="game-empty">Выбери игру во вкладке «Игры».</div></div>
+    </div>
+  </div>
+
+  <div id="memberContextMenu" class="member-context-menu" hidden></div>
+
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

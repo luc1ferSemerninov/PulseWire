@@ -1,0 +1,10 @@
+/target/
+/node_modules/
+/dist/
+/update/
+/_legacy-electron/
+src-tauri/gen/
+src-tauri/icons/source.png
+*.exe.old
+.DS_Store
+Thumbs.db

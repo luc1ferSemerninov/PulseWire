@@ -1,0 +1,15 @@
+[package]
+name = "pulsewire-host"
+description = "Headless PulseWire host (signalling + embedded TURN) for servers and VPS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+pulsewire-core = { path = "../core" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+clap = { version = "4", features = ["derive", "env"] }
