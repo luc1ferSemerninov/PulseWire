@@ -22,8 +22,13 @@ $tag = "v$version"
 $gh = (Get-Command gh -ErrorAction SilentlyContinue).Source
 if (-not $gh) { $gh = "C:\Program Files\GitHub CLI\gh.exe" }
 
-& $gh release view $tag *> $null
-if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists - bump the version first." }
+# "release not found" goes to stderr; in Windows PowerShell 5.1 that must not abort the script.
+$prevPref = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& $gh release view $tag 2>&1 | Out-Null
+$exists = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = $prevPref
+if ($exists) { throw "Release $tag already exists - bump the version first." }
 
 if (-not $SkipBuild) {
     Push-Location (Join-Path $root "src-tauri")
