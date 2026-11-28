@@ -4762,10 +4762,10 @@ function renderScreenGrid() {
     tile.querySelector('.screen-label strong').textContent = participant.name;
     const quality = tile.querySelector('.screen-quality');
     const video = tile.querySelector('video');
-    const settings = mediaStream?.getVideoTracks?.()[0]?.getSettings?.() || {};
-    const fpsLabel = Math.round(settings.frameRate || (isSelf ? screenFps : 0));
-    const sizeLabel = settings.width && settings.height ? `${settings.width}×${settings.height}` : '';
-    quality.textContent = [sizeLabel, fpsLabel ? `${fpsLabel} FPS` : '', isSelf ? `${screenBitrateMbps} Мбит/с` : ''].filter(Boolean).join(' · ');
+    // The real numbers come from WebRTC stats (refreshStreamQualityLabels, every
+    // second). getSettings().frameRate of a remote track is a stale snapshot and
+    // showed e.g. "12 FPS" for a stream that was actually running at 60.
+    if (!quality.dataset.live) quality.textContent = '…';
 
     if (isSelf) {
       video.className = 'local-screen-video';
@@ -5394,3 +5394,40 @@ setInterval(() => { document.querySelectorAll('input[type=range]').forEach(syncR
 
 // Live stream diagnostics refresh while the quality dialog is open.
 setInterval(() => { if (screenStream && document.getElementById('streamSettingsModal')?.classList.contains('visible')) updateActualScreenQuality(); }, 1000);
+
+// Stream tile labels: actual received (viewer) / sent (streamer) resolution and FPS.
+async function refreshStreamQualityLabels() {
+  for (const tile of els.screenGrid?.querySelectorAll('.screen-tile') || []) {
+    const peerId = tile.dataset.participantId;
+    const quality = tile.querySelector('.screen-quality');
+    if (!quality) continue;
+    try {
+      let line = '';
+      if (peerId === socket?.id) {
+        const sender = [...outgoingScreens.values()].find(state => state.videoSender)?.videoSender;
+        const report = sender ? await sender.getStats() : null;
+        report?.forEach(stat => {
+          if (stat.type === 'outbound-rtp' && stat.kind === 'video' && stat.frameWidth) {
+            line = `${stat.frameWidth}×${stat.frameHeight} · ${Math.round(stat.framesPerSecond || 0)} FPS · ${screenBitrateMbps} Мбит/с`;
+          }
+        });
+      } else {
+        const incoming = getIncomingScreen(peerId);
+        const report = incoming ? await incoming.pc.getStats() : null;
+        report?.forEach(stat => {
+          if (stat.type === 'inbound-rtp' && stat.kind === 'video' && stat.frameWidth) {
+            const prev = incoming.lastStat;
+            const kbps = prev ? Math.round(((stat.bytesReceived - prev.bytes) * 8) / Math.max(1, stat.timestamp - prev.ts)) : 0;
+            incoming.lastStat = { bytes: stat.bytesReceived, ts: stat.timestamp };
+            line = `${stat.frameWidth}×${stat.frameHeight} · ${Math.round(stat.framesPerSecond || 0)} FPS${kbps ? ` · ${(kbps / 1000).toFixed(1)} Мбит/с` : ''}${incoming.sfu ? ' · через хост' : ''}`;
+          }
+        });
+      }
+      if (line) {
+        quality.textContent = line;
+        quality.dataset.live = '1';
+      }
+    } catch {}
+  }
+}
+setInterval(() => { refreshStreamQualityLabels().catch(() => {}); }, 1000);
