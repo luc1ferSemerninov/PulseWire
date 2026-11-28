@@ -462,6 +462,7 @@ async function init() {
   els.masterOutputSlider.value = String(masterOutputPercent);
   els.masterOutputValue.textContent = `${masterOutputPercent}%`;
   els.noiseSuppressionMode.value = noiseSuppressionMode;
+  if (els.shareSystemAudioToggle) els.shareSystemAudioToggle.checked = screenSystemAudioEnabled;
   els.noiseGateSlider.value = String(noiseStrengthPercent);
   els.noiseGateValue.textContent = `${noiseStrengthPercent}%`;
   if (els.echoCancellationToggle) els.echoCancellationToggle.checked = echoCancellationEnabled;
@@ -611,13 +612,6 @@ function bindUi() {
         localStorage.setItem('p2p-auto-gain', '0');
         patch.autoGain = false;
       }
-      if (noiseStrengthPercent < 90) {
-        noiseStrengthPercent = 90;
-        localStorage.setItem('p2p-noise-strength', String(noiseStrengthPercent));
-        patch.noiseStrengthPercent = noiseStrengthPercent;
-        if (els.noiseGateSlider) els.noiseGateSlider.value = String(noiseStrengthPercent);
-        if (els.noiseGateValue) els.noiseGateValue.textContent = `${noiseStrengthPercent}%`;
-      }
     }
     localStorage.setItem('p2p-noise-mode', noiseSuppressionMode);
     queuePersistClientSettings(patch);
@@ -657,6 +651,8 @@ function bindUi() {
     if (depth && micPipeline?.context) depth.setValueAtTime(noiseSuppressionMode === 'deep' ? 1 : 0.45, micPipeline.context.currentTime);
     const wind = micPipeline?.cleanupNode?.parameters?.get('wind');
     if (wind && micPipeline?.context) wind.setValueAtTime(noiseSuppressionMode === 'deep' ? 1 : 0, micPipeline.context.currentTime);
+    applyVoiceGateParams();
+    updateNoiseUi();
     localStorage.setItem('p2p-noise-strength', String(noiseStrengthPercent));
     queuePersistClientSettings({ noiseStrengthPercent });
   });
@@ -823,7 +819,6 @@ async function hydratePersistentSettings() {
   if (noiseSuppressionMode === 'deep') {
     // Existing users who already had the old Deep mode should receive the new
     // WIND KILL behavior immediately after upgrade, not only after toggling it once.
-    noiseStrengthPercent = Math.max(90, noiseStrengthPercent);
     autoGainEnabled = false;
   }
   const localFavoriteServers = (() => { try { return JSON.parse(localStorage.getItem('p2p-favorite-servers') || '[]'); } catch { return []; } })();
@@ -1354,6 +1349,7 @@ function attachSocketHandlers(activeSocket) {
     roomChatMessages.push(message);
     if (roomChatMessages.length > 100) roomChatMessages.splice(0, roomChatMessages.length - 100);
     if (sideTab !== 'chat' && message.senderId !== socket?.id) chatUnread += 1;
+    if (!message.system && message.senderId !== socket?.id && !deafened && (sideTab !== 'chat' || windowBackgrounded || document.hidden || !document.hasFocus())) playControlSound('message');
     renderChat();
     renderSideTabs();
   });
@@ -2379,7 +2375,8 @@ async function ensureLocalMic(forceNew = false, showErrorToast = true) {
     sampleSize: { ideal: 16 }
   } : {
     echoCancellation: echoCancellationEnabled,
-    noiseSuppression: true,
+    // RNNoise does the heavy lifting; WebRTC NS is stacked on top only in the max mode.
+    noiseSuppression: noiseSuppressionMode === 'deep',
     autoGainControl: noiseSuppressionMode === 'deep' ? false : autoGainEnabled,
     channelCount: { ideal: 1 },
     sampleRate: { ideal: 48000 },
@@ -2417,7 +2414,7 @@ async function ensureLocalMic(forceNew = false, showErrorToast = true) {
 
   const compatibilityAudio = {
     echoCancellation: echoCancellationEnabled,
-    noiseSuppression: rawMode ? false : true,
+    noiseSuppression: rawMode ? false : noiseSuppressionMode === 'deep',
     autoGainControl: rawMode ? false : (noiseSuppressionMode === 'deep' ? false : autoGainEnabled),
     ...(requestedDeviceId ? { deviceId: { ideal: requestedDeviceId } } : {})
   };
@@ -2544,11 +2541,42 @@ function updateNoiseUi() {
   if (els.denoiseStatus) {
     els.denoiseStatus.style.display = raw ? 'none' : '';
     const label = els.denoiseStatus.querySelector('span:last-child');
+    const engine = micDenoiseEngine === 'pulsedenoise' ? 'PulseDenoise (запасной)' : micDenoiseEngine === 'webrtc' ? 'только WebRTC' : 'RNNoise';
     if (label) label.textContent = noiseSuppressionMode === 'deep'
-      ? `PulseDenoise WIND KILL · hard gate + spectral ${noiseStrengthPercent}%`
-      : `PulseDenoise Standard · WebRTC NS + residual ${noiseStrengthPercent}%`;
-    els.denoiseStatus.dataset.state = 'active';
+      ? `${engine} + WebRTC NS + жёсткий гейт · ${noiseStrengthPercent}%`
+      : `${engine} + мягкий гейт · ${noiseStrengthPercent}%`;
+    els.denoiseStatus.dataset.state = micDenoiseEngine && micDenoiseEngine !== 'rnnoise' ? 'fallback' : 'active';
   }
+}
+
+var rnnoiseWasmPromise = null;
+var micDenoiseEngine = '';
+function loadRnnoiseBinary() {
+  if (!rnnoiseWasmPromise) {
+    const simd = WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]));
+    rnnoiseWasmPromise = fetch(simd ? '/vendor/rnnoise/rnnoise_simd.wasm' : '/vendor/rnnoise/rnnoise.wasm')
+      .then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.arrayBuffer(); })
+      .catch(error => { rnnoiseWasmPromise = null; throw error; });
+  }
+  return rnnoiseWasmPromise;
+}
+
+function voiceGateParams() {
+  const pct = Math.max(0, Math.min(100, Number(noiseStrengthPercent) || 0));
+  // Standard: gentle gate with a -24 dB floor. Max: tighter threshold, full silence between phrases.
+  return noiseSuppressionMode === 'deep'
+    ? { threshold: -64 + pct * 0.2, margin: 9 + pct * 0.11, floor: 0 }
+    : { threshold: -70 + pct * 0.2, margin: 6 + pct * 0.1, floor: 0.06 };
+}
+
+function applyVoiceGateParams() {
+  const node = micPipeline?.gateNode;
+  const ctx = micPipeline?.context;
+  if (!node || !ctx) return;
+  const params = voiceGateParams();
+  node.parameters.get('threshold')?.setValueAtTime(params.threshold, ctx.currentTime);
+  node.parameters.get('floor')?.setValueAtTime(params.floor, ctx.currentTime);
+  node.parameters.get('margin')?.setValueAtTime(params.margin, ctx.currentTime);
 }
 
 async function createMicPipeline(rawStream) {
@@ -2593,33 +2621,40 @@ async function createMicPipeline(rawStream) {
     };
   }
 
-  // Cut only rumble/sub-bass. The old chain filtered and compressed too much,
-  // which is how normal speech acquired that delightful underwater quality.
+  // 3.1 chain: high-pass -> RNNoise (neural, 48 kHz) -> smooth voice gate.
+  // The old spectral PulseDenoise stays only as a fallback when RNNoise cannot load.
   const highpass = context.createBiquadFilter();
   highpass.type = 'highpass';
-  highpass.frequency.value = noiseSuppressionMode === 'deep' ? 220 : 70;
+  highpass.frequency.value = noiseSuppressionMode === 'deep' ? 120 : 80;
   highpass.Q.value = 0.7;
-
   sourceNode.connect(highpass);
   let tail = highpass;
-  let windHighpass = null;
-  let windLowpass = null;
-  if (noiseSuppressionMode === 'deep') {
-    windHighpass = context.createBiquadFilter();
-    windHighpass.type = 'highpass';
-    windHighpass.frequency.value = 300;
-    windHighpass.Q.value = 0.72;
-    windLowpass = context.createBiquadFilter();
-    windLowpass.type = 'lowpass';
-    windLowpass.frequency.value = 6500;
-    windLowpass.Q.value = 0.55;
-    tail.connect(windHighpass);
-    windHighpass.connect(windLowpass);
-    tail = windLowpass;
-  }
+  const windHighpass = null;
+  const windLowpass = null;
   let cleanupNode = null;
+  let rnnoiseNode = null;
+  let gateNode = null;
 
-  if (noiseSuppressionMode === 'standard' || noiseSuppressionMode === 'deep') {
+  if (context.sampleRate === 48000) {
+    try {
+      const wasmBinary = await loadRnnoiseBinary();
+      await context.audioWorklet.addModule('/vendor/rnnoise/rnnoise-worklet.js');
+      rnnoiseNode = new AudioWorkletNode(context, '@sapphi-red/web-noise-suppressor/rnnoise', {
+        processorOptions: { maxChannels: 1, wasmBinary },
+        channelCount: 1,
+        channelCountMode: 'explicit',
+        channelInterpretation: 'speakers',
+        outputChannelCount: [1]
+      });
+      tail.connect(rnnoiseNode);
+      tail = rnnoiseNode;
+    } catch (error) {
+      console.warn('RNNoise unavailable, falling back to PulseDenoise', error);
+      rnnoiseNode = null;
+    }
+  }
+
+  if (!rnnoiseNode) {
     try {
       await context.audioWorklet.addModule('/pulse-denoise-worklet.js');
       cleanupNode = new AudioWorkletNode(context, 'pulsewire-pulse-denoise', {
@@ -2629,9 +2664,25 @@ async function createMicPipeline(rawStream) {
       tail = cleanupNode;
     } catch (error) {
       console.warn('PulseDenoise worklet unavailable, continuing with WebRTC suppression only', error);
-      toast('PulseDenoise не загрузился. Оставил встроенное WebRTC шумоподавление.', 'error');
+      toast('Шумодав не загрузился. Работает только встроенное подавление WebRTC.', 'error');
     }
   }
+
+  try {
+    await context.audioWorklet.addModule('/voice-gate-worklet.js');
+    gateNode = new AudioWorkletNode(context, 'pulsewire-voice-gate', {
+      parameterData: voiceGateParams(),
+      channelCount: 1,
+      channelCountMode: 'explicit',
+      outputChannelCount: [1]
+    });
+    tail.connect(gateNode);
+    tail = gateNode;
+  } catch (error) {
+    console.warn('Voice gate unavailable', error);
+  }
+  micDenoiseEngine = rnnoiseNode ? 'rnnoise' : cleanupNode ? 'pulsedenoise' : 'webrtc';
+  updateNoiseUi();
 
   // Peak limiter only. This is not the old voice compressor and does not try
   // to make every whisper as loud as speech, so background does not get raised.
@@ -2651,7 +2702,7 @@ async function createMicPipeline(rawStream) {
   if (outputTrack) outputTrack.contentHint = 'speech';
   return {
     context, sourceNode, gainNode, analyserNode, destinationNode,
-    highpass, windHighpass, windLowpass, cleanupNode, limiter, outputStream: destinationNode.stream,
+    highpass, windHighpass, windLowpass, cleanupNode, rnnoiseNode, gateNode, limiter, outputStream: destinationNode.stream,
     passthrough: false
   };
 }
@@ -3553,35 +3604,16 @@ function applyDeafenState() {
   applyOutputLevels();
 }
 
+// 3.1: one picker only. WebView2 always shows its own system picker for
+// getDisplayMedia and gives the app no way to preselect a source, so PulseWire no
+// longer shows a second (in-app) list. After the user picks in the system dialog,
+// the captured track tells us whether it is a monitor or a window, and the scoped
+// WASAPI audio follows that choice automatically.
 async function openScreenPicker(mode = 'start') {
   screenPickerMode = screenStream && mode === 'start' ? 'switch' : mode;
   if (!window.desktopApi) return false;
-  try {
-    const sources = await window.desktopApi.getScreenSources();
-    if (!sources?.length) {
-      toast('Не нашёл окна или мониторы для демонстрации', 'error');
-      return false;
-    }
-    if (els.shareSystemAudioToggle) els.shareSystemAudioToggle.checked = screenSystemAudioEnabled;
-    if (els.screenPickerTitle) els.screenPickerTitle.textContent = screenPickerMode === 'switch' ? 'Сменить источник' : 'Что показываем?';
-    if (els.screenPickerSubtitle) els.screenPickerSubtitle.textContent = screenPickerMode === 'switch'
-      ? 'Текущий стрим продолжится, пока новый источник не будет готов.'
-      : 'Выбери монитор или окно.';
-    els.screenSourceGrid.innerHTML = sources.map(source => `
-      <button class="screen-source-option" data-source-id="${escapeHtml(source.id)}">
-        <img src="${source.thumbnail}" alt="" />
-        <strong>${escapeHtml(source.name)}</strong>
-      </button>`).join('');
-    els.screenSourceGrid.querySelectorAll('.screen-source-option').forEach(button => {
-      button.addEventListener('click', () => startDesktopShare(button.dataset.sourceId));
-    });
-    showModal('screenPickerModal');
-    return true;
-  } catch (error) {
-    console.error(error);
-    toast('Не удалось получить список окон', 'error');
-    return false;
-  }
+  await startSystemPickerShare(screenPickerMode === 'switch');
+  return true;
 }
 
 async function toggleScreenShare() {
@@ -3595,44 +3627,63 @@ async function toggleScreenShare() {
   }
 }
 
-async function captureDesktopSource(sourceId, withAudio) {
-  const sourceType = sourceTypeFromId(sourceId);
-  // Video is always captured without Chromium/Electron loopback. Audio gets its
-  // own WASAPI stream so its scope is deterministic:
-  //   screen -> everything except PulseWire's process tree
-  //   window -> selected HWND owner process tree
-  await window.desktopApi.selectScreenSource({ id: sourceId, audio:false });
-  const videoStream = await navigator.mediaDevices.getDisplayMedia({
+async function captureDesktopVideo() {
+  return navigator.mediaDevices.getDisplayMedia({
     video: buildScreenVideoConstraints(),
     audio: false,
-    systemAudio: 'exclude'
+    systemAudio: 'exclude',
+    selfBrowserSurface: 'exclude',
+    surfaceSwitching: 'exclude'
   });
+}
+
+// Map the captured track to a PulseWire source id: `screen:0:0` (system audio
+// except PulseWire) or `window:<hwnd>:0` (that window's process only).
+async function resolveCapturedSourceId(track) {
+  const settings = track?.getSettings?.() || {};
+  const label = String(track?.label || '').trim();
+  const direct = label.match(/^(window|screen):(-?\d+):(\d+)$/);
+  if (direct) return direct[1] === 'window' ? `window:${direct[2]}:0` : 'screen:0:0';
+  if (settings.displaySurface === 'monitor') return 'screen:0:0';
+  if (settings.displaySurface === 'window' || settings.displaySurface === 'application') {
+    try {
+      const sources = (await window.desktopApi.getScreenSources()) || [];
+      const windows = sources.filter(source => String(source.id || '').startsWith('window:'));
+      const norm = value => String(value || '').trim().toLowerCase();
+      const wanted = norm(label);
+      const hit = windows.find(source => norm(source.name) === wanted)
+        || (wanted ? windows.find(source => norm(source.name).includes(wanted) || wanted.includes(norm(source.name))) : null);
+      if (hit) return hit.id;
+    } catch (error) {
+      console.warn('Window list unavailable for audio matching', error);
+    }
+    return '';
+  }
+  return 'screen:0:0';
+}
+
+async function attachScreenAudio(videoStream, sourceId, withAudio) {
+  const sourceType = sourceTypeFromId(sourceId) || 'window';
+  const mode = sourceType === 'screen' ? 'system-exclude-pulsewire' : 'process';
   if (!withAudio) {
-    screenCaptureAudioMeta.set(videoStream, { requested:false, active:false, mode:sourceType === 'screen' ? 'system-exclude-pulsewire' : 'process', error:'' });
+    screenCaptureAudioMeta.set(videoStream, { requested:false, active:false, mode, error:'' });
+    return videoStream;
+  }
+  if (!sourceId) {
+    screenCaptureAudioMeta.set(videoStream, { requested:true, active:false, mode, error:'не удалось определить процесс выбранного окна' });
     return videoStream;
   }
   try {
     const combined = await attachProcessAudioToStream(videoStream, sourceId);
-    screenCaptureAudioMeta.set(combined, {
-      requested:true,
-      active:true,
-      mode:sourceType === 'screen' ? 'system-exclude-pulsewire' : 'process',
-      error:''
-    });
+    screenCaptureAudioMeta.set(combined, { requested:true, active:true, mode, error:'' });
     return combined;
   } catch (error) {
     const raw = String(error?.message || error || 'Windows scoped audio error').trim();
     const detail = raw.includes('PW_SHARED_PROCESS_WINDOWS')
-      ? 'У приложения несколько окон в одном процессе. Windows Process Loopback не умеет отделить звук одного такого окна от другого.'
+      ? 'У приложения несколько окон в одном процессе. Windows не умеет отделить звук одного такого окна от другого.'
       : raw;
-    // Never fall back to global loopback for a window. It is better to continue
-    // video without audio than leak unrelated applications/windows into the share.
-    screenCaptureAudioMeta.set(videoStream, {
-      requested:true,
-      active:false,
-      mode:sourceType === 'screen' ? 'system-exclude-pulsewire' : 'process',
-      error:detail
-    });
+    // Never fall back to global loopback for a window: better no audio than leaking other apps.
+    screenCaptureAudioMeta.set(videoStream, { requested:true, active:false, mode, error:detail });
     return videoStream;
   }
 }
@@ -3649,10 +3700,15 @@ function screenAudioMeta(stream, requested = false) {
 }
 
 async function replaceLiveScreenAudio(enabled) {
-  if (!screenStream || !window.desktopApi || !currentScreenSourceId) return false;
-  const next = await captureDesktopSource(currentScreenSourceId, enabled);
+  if (!screenStream || !window.desktopApi) return false;
+  const currentVideo = screenStream.getVideoTracks()[0];
+  if (!currentVideo) return false;
+  if (enabled && !currentScreenSourceId) throw new Error('Источник звука для этого окна не найден');
+  // Clone keeps the same capture alive while the old stream (and its audio) is disposed.
+  const videoOnly = new MediaStream([currentVideo.clone()]);
+  const next = await attachScreenAudio(videoOnly, currentScreenSourceId, enabled);
   const audioMeta = screenAudioMeta(next, enabled);
-  await switchScreenStream(next);
+  await switchScreenStream(next, { silent:true });
   screenSystemAudioEnabled = Boolean(enabled && audioMeta.active);
   localStorage.setItem('p2p-screen-system-audio', screenSystemAudioEnabled ? '1' : '0');
   queuePersistClientSettings({ screenSystemAudio: screenSystemAudioEnabled });
@@ -3663,30 +3719,39 @@ async function replaceLiveScreenAudio(enabled) {
   return true;
 }
 
-async function startDesktopShare(sourceId) {
+async function startSystemPickerShare(switching = false) {
+  let videoStream = null;
   try {
-    const switching = Boolean(screenStream) || screenPickerMode === 'switch';
-    const withAudio = Boolean(els.shareSystemAudioToggle.checked);
-    const stream = await captureDesktopSource(sourceId, withAudio);
+    videoStream = await captureDesktopVideo();
+  } catch (error) {
+    const name = String(error?.name || '');
+    if (name !== 'NotAllowedError' && name !== 'AbortError') {
+      toast(`Демонстрация не запустилась. ${String(error?.message || '')}`.trim(), 'error');
+    }
+    return false;
+  }
+  try {
+    const track = videoStream.getVideoTracks()[0];
+    const sourceId = await resolveCapturedSourceId(track);
+    const withAudio = Boolean(screenSystemAudioEnabled);
+    const stream = await attachScreenAudio(videoStream, sourceId, withAudio);
     const audioMeta = screenAudioMeta(stream, withAudio);
     if (switching && screenStream) await switchScreenStream(stream);
     else await activateScreenStream(stream);
-    currentScreenSourceId = String(sourceId || '');
-    currentScreenSourceType = sourceTypeFromId(sourceId);
-    screenSystemAudioEnabled = Boolean(withAudio && audioMeta.active);
-    localStorage.setItem('p2p-screen-system-audio', screenSystemAudioEnabled ? '1' : '0');
-    queuePersistClientSettings({ screenSystemAudio: screenSystemAudioEnabled });
-    if (els.shareSystemAudioToggle) els.shareSystemAudioToggle.checked = screenSystemAudioEnabled;
-    hideModal('screenPickerModal');
+    currentScreenSourceId = sourceId;
+    currentScreenSourceType = sourceTypeFromId(sourceId) || (track?.getSettings?.().displaySurface === 'monitor' ? 'screen' : 'window');
     if (withAudio && !audioMeta.active && audioMeta.error) {
-      toast(`Демонстрация запущена без звука: ${audioMeta.error}`, 'error');
+      toast(`Трансляция идёт без звука: ${audioMeta.error}`, 'error');
     }
+    return true;
   } catch (error) {
     console.warn('Desktop share failed', error);
+    await disposeScreenCaptureStream(videoStream);
     const detail = String(error?.message || '').trim();
     toast(screenStream
       ? `Не удалось сменить источник. Старый стрим продолжает работать.${detail ? ` ${detail}` : ''}`
       : `Демонстрация не запустилась.${detail ? ` ${detail}` : ''}`, 'error');
+    return false;
   }
 }
 
@@ -3718,6 +3783,7 @@ async function activateScreenStream(stream) {
   }, { once: true });
 
   // Локальный preview рисуем сразу, а screen PeerConnection создаём отдельно для каждого peer.
+  playControlSound('stream-start');
   renderRoom();
   emitPresence({ screenSharing: true });
   renderRoom();
@@ -3733,7 +3799,7 @@ async function renegotiateOutgoingScreen(state) {
   });
 }
 
-async function switchScreenStream(nextStream) {
+async function switchScreenStream(nextStream, { silent = false } = {}) {
   const nextVideo = nextStream?.getVideoTracks?.()[0] || null;
   if (!nextVideo) {
     await disposeScreenCaptureStream(nextStream);
@@ -3784,7 +3850,7 @@ async function switchScreenStream(nextStream) {
   await disposeScreenCaptureStream(previousStream);
   emitPresence({ screenSharing: true });
   renderRoom();
-  toast(failures.length ? `Источник сменён, но ${failures.length} подключений потребовали восстановления` : 'Источник экрана сменён без остановки стрима');
+  if (!silent || failures.length) toast(failures.length ? `Источник сменён, но ${failures.length} подключений потребовали восстановления` : 'Источник экрана сменён без остановки стрима');
 }
 
 async function stopScreenShare() {
@@ -3804,6 +3870,7 @@ async function stopScreenShare() {
   }
 
   await disposeScreenCaptureStream(stoppedStream);
+  playControlSound('stream-stop');
   emitPresence({ screenSharing: false });
   renderRoom();
 }
@@ -3965,6 +4032,7 @@ async function openSettings() {
   els.masterOutputSlider.value = String(masterOutputPercent);
   els.masterOutputValue.textContent = `${masterOutputPercent}%`;
   els.noiseSuppressionMode.value = noiseSuppressionMode;
+  if (els.shareSystemAudioToggle) els.shareSystemAudioToggle.checked = screenSystemAudioEnabled;
   els.noiseGateSlider.value = String(noiseStrengthPercent);
   els.noiseGateValue.textContent = `${noiseStrengthPercent}%`;
   if (els.echoCancellationToggle) els.echoCancellationToggle.checked = echoCancellationEnabled;
@@ -4830,18 +4898,47 @@ function cssEscape(value) {
 }
 
 
-const controlAudio = {
-  'mic-on': new Audio('/sounds/control-mic-on.wav'),
-  'mic-off': new Audio('/sounds/control-mic-off.wav'),
-  'deafen-on': new Audio('/sounds/control-deafen-on.wav'),
-  'deafen-off': new Audio('/sounds/control-deafen-off.wav')
+// UI sounds (Kenney "Interface Sounds", CC0). Decoded once into AudioBuffers so
+// rapid toggles overlap cleanly instead of restarting an <audio> element.
+const UI_SOUND_FILES = {
+  'mic-on': '/sounds/mic-on.ogg', 'mic-off': '/sounds/mic-off.ogg',
+  'deafen-on': '/sounds/deafen-on.ogg', 'deafen-off': '/sounds/deafen-off.ogg',
+  join: '/sounds/join.ogg', leave: '/sounds/leave.ogg', message: '/sounds/message.ogg',
+  'stream-start': '/sounds/stream-start.ogg', 'stream-stop': '/sounds/stream-stop.ogg'
 };
-for (const audio of Object.values(controlAudio)) { audio.preload = 'auto'; audio.volume = .36; }
+const UI_SOUND_GAIN = { 'mic-on': .42, 'mic-off': .42, 'deafen-on': .45, 'deafen-off': .45, join: .40, leave: .40, message: .30, 'stream-start': .36, 'stream-stop': .36 };
+let uiSoundContext = null;
+const uiSoundBuffers = new Map();
+function uiSoundCtx() {
+  if (!uiSoundContext || uiSoundContext.state === 'closed') uiSoundContext = new AudioContext({ latencyHint: 'interactive' });
+  return uiSoundContext;
+}
+async function loadUiSound(kind) {
+  if (uiSoundBuffers.has(kind)) return uiSoundBuffers.get(kind);
+  const url = UI_SOUND_FILES[kind]; if (!url) return null;
+  const pending = fetch(url).then(r => r.arrayBuffer()).then(data => uiSoundCtx().decodeAudioData(data)).catch(() => null);
+  uiSoundBuffers.set(kind, pending);
+  return pending;
+}
+function preloadUiSounds() { for (const kind of Object.keys(UI_SOUND_FILES)) loadUiSound(kind); }
+async function playUiSound(kind, gainScale = 1) {
+  try {
+    const ctx = uiSoundCtx();
+    if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
+    const buffer = await loadUiSound(kind); if (!buffer) return;
+    const source = ctx.createBufferSource(); source.buffer = buffer;
+    const gain = ctx.createGain();
+    gain.gain.value = Math.max(0, Math.min(.8, (UI_SOUND_GAIN[kind] || .35) * gainScale * Math.min(1.4, masterOutputPercent / 100)));
+    source.connect(gain); gain.connect(ctx.destination);
+    if (outputDeviceId && typeof ctx.setSinkId === 'function' && ctx.sinkId !== outputDeviceId) ctx.setSinkId(outputDeviceId).catch(() => {});
+    source.start();
+  } catch {}
+}
+setTimeout(preloadUiSounds, 1500);
 
 function playControlSound(kind) {
   if (!controlSoundsEnabled) return;
-  const audio = controlAudio[kind]; if (!audio) return;
-  try { audio.pause(); audio.currentTime = 0; audio.volume = Math.max(.05, Math.min(.48, (masterOutputPercent / 100) * .36)); audio.play().catch(() => {}); } catch {}
+  playUiSound(kind);
 }
 
 function normalizeHotkeys(value) {
@@ -5032,21 +5129,9 @@ function playGameFx(kind){
     const osc=ctx.createOscillator(),gain=ctx.createGain();gain.gain.setValueAtTime(.0001,t);gain.gain.exponentialRampToValueAtTime(volume*(kind==='artillery-launch'?.55:.28),t+.008);const dur=kind==='artillery-launch'?.22:kind==='pickup'?.18:.09;gain.gain.exponentialRampToValueAtTime(.0001,t+dur);osc.type=kind==='artillery-launch'?'sawtooth':kind==='pickup'?'sine':'triangle';const f=kind==='artillery-launch'?210:kind==='pickup'?740:kind==='move'?145:760;osc.frequency.setValueAtTime(f,t);osc.frequency.exponentialRampToValueAtTime(kind==='artillery-launch'?72:kind==='pickup'?1120:kind==='move'?92:520,t+dur);osc.connect(gain);gain.connect(ctx.destination);osc.start(t);osc.stop(t+dur+.02);};if(ctx.state==='suspended')ctx.resume().then(start).catch(()=>{});else start();}catch{}
 }
 
-const presenceAudio = {
-  join: new Audio('/sounds/presence-join.wav'),
-  leave: new Audio('/sounds/presence-leave.wav')
-};
-for (const audio of Object.values(presenceAudio)) { audio.preload = 'auto'; audio.volume = .32; }
-
 function playPresenceSound(joined) {
-  const audio = joined ? presenceAudio.join : presenceAudio.leave;
-  if (!audio || deafened) return;
-  try {
-    audio.pause();
-    audio.currentTime = 0;
-    audio.volume = Math.max(0, Math.min(.42, (masterOutputPercent / 100) * .32));
-    audio.play().catch(() => {});
-  } catch {}
+  if (deafened) return;
+  playUiSound(joined ? 'join' : 'leave');
 }
 
 function notifyPresenceEvent(name, joined) {
@@ -5102,3 +5187,13 @@ const rangeObserver = new MutationObserver(records => {
 rangeObserver.observe(document.documentElement, { childList: true, subtree: true });
 queueMicrotask(() => refreshRangeVisuals());
 setTimeout(() => refreshRangeVisuals(), 400);
+
+// 3.1: filled slider tracks (CSS reads --pw-fill). Values are also set from code,
+// so a cheap periodic sync keeps them right without hooking every setter.
+function syncRangeFill(input) {
+  const min = Number(input.min || 0), max = Number(input.max || 100), value = Number(input.value);
+  const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
+  input.style.setProperty('--pw-fill', `${Math.max(0, Math.min(100, pct))}%`);
+}
+document.addEventListener('input', event => { if (event.target?.type === 'range') syncRangeFill(event.target); }, true);
+setInterval(() => { document.querySelectorAll('input[type=range]').forEach(syncRangeFill); }, 400);

@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#0b1020" />
   <title>PulseWire</title>
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/design-3.1.css" />
 </head>
 <body>
   <div id="bootSplash" class="boot-splash" role="status" aria-live="polite">
@@ -338,9 +339,9 @@
               <label class="toggle-row control-sounds-toggle"><div><strong>Звуки управления</strong><span>Короткие сигналы при включении и выключении микрофона и звука.</span></div><input id="controlSoundsToggle" type="checkbox" checked /></label>
             </div>
             <div class="settings-card">
-              <div class="audio-mode-row"><div><strong>Очистка микрофона</strong><span>Стандарт сохраняет голос естественнее. WIND KILL режет ветер/вентилятор максимально жёстко: HPF 220/300 Гц, WebRTC NS, спектральное подавление и hard voice gate. Тихие окончания слов может подрезать намеренно.</span></div><select id="noiseSuppressionMode"><option value="standard">Стандарт · голос без жести</option><option value="deep">WIND KILL · ветер / вентилятор · максимально жёстко</option><option value="raw">Без обработки</option></select></div>
-              <div id="noiseGateSetting" class="range-setting"><div class="range-setting-head"><div><strong>Сила подавления</strong><span>Регулирует остаточное подавление PulseDenoise. Для WIND KILL при выборе режима автоматически ставится минимум 90%.</span></div><output id="noiseGateValue">60%</output></div><input id="noiseGateSlider" type="range" min="0" max="100" step="5" value="60" /></div>
-              <div id="denoiseStatus" class="audio-processing-status"><span class="status-dot"></span><span>PulseDenoise работает локально · WebRTC NS + адаптивный residual denoiser</span></div>
+              <div class="audio-mode-row"><div><strong>Шумоподавление</strong><span>Нейросеть RNNoise убирает клавиатуру, вентилятор, гул и шум улицы, оставляя голос. «Максимум» добавляет подавление WebRTC и жёсткий гейт — для очень шумных комнат.</span></div><select id="noiseSuppressionMode"><option value="standard">Стандарт · RNNoise</option><option value="deep">Максимум · RNNoise + WebRTC</option><option value="raw">Выключено</option></select></div>
+              <div id="noiseGateSetting" class="range-setting"><div class="range-setting-head"><div><strong>Порог тишины</strong><span>Чем выше, тем сильнее глушатся звуки между фразами. Если обрезаются тихие слова — убавь.</span></div><output id="noiseGateValue">60%</output></div><input id="noiseGateSlider" type="range" min="0" max="100" step="5" value="60" /></div>
+              <div id="denoiseStatus" class="audio-processing-status"><span class="status-dot"></span><span>RNNoise работает локально</span></div>
               <div class="toggle-list"><label class="toggle-row"><div><strong>Эхоподавление</strong><span>Оставь включённым при использовании колонок. Для наушников можно выключить.</span></div><input id="echoCancellationToggle" type="checkbox" checked /></label><label class="toggle-row"><div><strong>Выравнивание громкости</strong><span>Мягкая AGC от WebRTC. По умолчанию выключена, чтобы не поднимать фон.</span></div><input id="autoGainToggle" type="checkbox" /></label></div>
             </div>
             <div class="settings-sticky-actions"><button id="applyAudioSettingsButton" class="primary">Применить голосовые настройки</button></div>
@@ -362,7 +363,8 @@
               <div><label class="field-label" for="settingsScreenFpsSelect">FPS</label><select id="settingsScreenFpsSelect"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="90">90 FPS</option><option value="120">120 FPS</option></select></div>
               <div class="settings-grid-span"><div class="range-setting-head"><div><strong>Битрейт</strong><span>Можно поменять и во время активной трансляции через ⚙ Качество.</span></div><output id="settingsScreenBitrateValue">8 Мбит/с</output></div><input id="settingsScreenBitrateSlider" type="range" min="2" max="40" step="1" value="8" /></div>
             </div>
-            <div class="settings-card stream-engine-card"><div><strong>Передача экрана</strong><span>Монитор передаёт системный звук Windows. При выборе отдельного окна PulseWire захватывает только звук приложения-владельца окна и его дочерних процессов. Аудио стрима не проходит через микрофонное шумоподавление.</span></div></div>
+            <div class="settings-card stream-engine-card"><div><strong>Звук трансляции</strong><span>Источник выбирается в системном окне Windows. Звук подстраивается сам: весь экран — весь звук Windows, кроме PulseWire и голосов собеседников; окно — только звук этого приложения.</span></div>
+              <label class="toggle-row compact-toggle"><div><strong>Передавать звук</strong><span>Можно переключить и во время трансляции через «Качество».</span></div><input id="shareSystemAudioToggle" type="checkbox" checked /></label></div>
             <div class="settings-card"><label class="toggle-row"><div><strong>Показывать свой стрим</strong><span>Если выключить, трансляция продолжится другим, но локальный предпросмотр исчезнет. Чужие трансляции никогда не открываются автоматически.</span></div><input id="ownStreamPreviewToggle" type="checkbox" checked /></label></div>
           </div>
 
@@ -425,7 +427,7 @@
         <p class="screen-fps-hint">По умолчанию 1080p / 60 FPS / 8 Мбит/с. WebRTC старается использовать аппаратный H.264/VP9, держит разрешение и при нехватке канала в первую очередь снижает FPS, а не превращает картинку в мыло.</p>
       </div>
       <div id="screenSourceGrid" class="screen-source-picker"></div>
-      <label class="toggle-row compact-toggle"><div><strong>Выводить звук</strong><span>Весь экран: весь системный звук Windows. Окно: только звук выбранного приложения.</span></div><input id="shareSystemAudioToggle" type="checkbox" checked /></label>
+      
     </div>
   </div>
 

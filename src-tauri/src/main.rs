@@ -19,6 +19,55 @@ use tokio::sync::broadcast;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Set when the app really quits (tray "Выйти", updater restart). Otherwise the
+/// window close button only hides PulseWire to the tray.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+static TRAY_HINT_SHOWN: AtomicBool = AtomicBool::new(false);
+
+pub fn quit_app(handle: &AppHandle) {
+    QUITTING.store(true, Ordering::SeqCst);
+    handle.exit(0);
+}
+
+fn show_main_window(handle: &AppHandle) {
+    if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+    if let Some(shared) = handle.try_state::<Arc<Shared>>() {
+        shared.emit("window:visibility-changed", json!(false));
+    }
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let show = MenuItem::with_id(app, "show", "Открыть PulseWire", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &sep, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("PulseWire")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "quit" => quit_app(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
 #[derive(Clone)]
 pub enum DesktopEvent {
     Text(Arc<str>),
@@ -134,7 +183,7 @@ fn schedule_auto_update(shared: &Arc<Shared>, explicit: String, delay: Duration,
         me.auto_running.store(false, Ordering::SeqCst);
         if restarting {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            me.handle.exit(0);
+            quit_app(&me.handle);
         }
     });
 }
@@ -255,7 +304,7 @@ pub async fn dispatch(shared: Arc<Shared>, command: &str, arg: Value) -> Result<
             let handle = shared.handle.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(600)).await;
-                handle.exit(0);
+                quit_app(&handle);
             });
             Ok(result)
         }
@@ -307,14 +356,12 @@ fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,turn=warn,webrtc_util=warn".into())).init();
     updater::cleanup_previous();
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
-        }))
+    let mut builder = tauri::Builder::default();
+    // PULSEWIRE_MULTI_INSTANCE=1 lets a second copy run next to the installed one (testing).
+    if std::env::var_os("PULSEWIRE_MULTI_INSTANCE").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main_window(app)));
+    }
+    builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
@@ -347,11 +394,14 @@ fn main() {
                 .zoom_hotkeys_enabled(false)
                 .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
                 .additional_browser_args(
-                    "--autoplay-policy=no-user-gesture-required --disable-features=WebRtcAllowWgcWindowCapturer,WebRtcAllowWgcScreenCapturer,WebRtcWgcRequireBorder,msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+                    "--autoplay-policy=no-user-gesture-required --disable-features=WebRtcWgcRequireBorder,msWebOOUI,msPdfOOUI,msSmartScreenProtection",
                 );
             let window = builder.build()?;
             #[cfg(windows)]
             grant_webview_permissions(&window, origin.clone());
+            if let Err(e) = build_tray(app) {
+                tracing::warn!("Tray icon unavailable: {e}");
+            }
             let me = shared.clone();
             window.on_window_event(move |event| match event {
                 WindowEvent::Resized(_) => {
@@ -360,6 +410,17 @@ fn main() {
                     }
                 }
                 WindowEvent::Focused(true) => me.emit("window:visibility-changed", json!(false)),
+                WindowEvent::CloseRequested { api, .. } if !QUITTING.load(Ordering::SeqCst) => {
+                    api.prevent_close();
+                    if let Some(w) = me.window() {
+                        let _ = w.hide();
+                    }
+                    me.emit("window:visibility-changed", json!(true));
+                    if !TRAY_HINT_SHOWN.swap(true, Ordering::SeqCst) {
+                        use tauri_plugin_notification::NotificationExt;
+                        let _ = me.handle.notification().builder().title("PulseWire работает в трее").body("Звонок продолжается. Открыть или выйти — через иконку в трее.").show();
+                    }
+                }
                 _ => {}
             });
             // On start: install silently. While running: re-check GitHub every 20 min and

@@ -3290,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "pulsewire"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3321,7 +3321,7 @@ dependencies = [
 
 [[package]]
 name = "pulsewire-core"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3347,7 +3347,7 @@ dependencies = [
 
 [[package]]
 name = "pulsewire-host"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "clap",

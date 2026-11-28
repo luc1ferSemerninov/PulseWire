@@ -167,14 +167,20 @@ fn progress(emit: &Emit, stage: &str, message: &str, percent: Option<f64>) {
 }
 
 /// Remove `*.exe.old` left behind by a previous self-update.
+///
+/// Right after a self-update the previous version is still shutting down from
+/// that `.exe.old` image. The file cannot be deleted while it runs, so this also
+/// waits (up to ~15 s) for it to exit: otherwise the single-instance check would
+/// hand off to the dying process, and WebView2 refuses a second browser on the
+/// same profile with different arguments (HRESULT 0x8007139F).
 pub fn cleanup_previous() {
     if let Ok(exe) = std::env::current_exe() {
         let old = exe.with_extension("exe.old");
-        for _ in 0..5 {
+        for _ in 0..50 {
             if !old.exists() || std::fs::remove_file(&old).is_ok() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(300));
         }
     }
 }
