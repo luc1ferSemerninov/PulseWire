@@ -365,11 +365,12 @@ let micMonitorElement = null;
 let speakerTestAudio = null;
 let screenResolution = normalizeScreenResolution(localStorage.getItem('p2p-screen-resolution'));
 let screenFps = clampNumber(localStorage.getItem('p2p-screen-fps'), 60, 30, 120);
-let screenBitrateMbps = clampNumber(localStorage.getItem('p2p-screen-bitrate'), 8, 2, 40);
+let screenBitrateMbps = clampNumber(localStorage.getItem('p2p-screen-bitrate'), 12, 2, 40);
 let focusedScreenPeerId = null;
 let fullscreenScreenPeerId = null;
 const mutedScreenPeers = new Set();
 const ignoredScreenPeers = new Set();
+const watchedScreenPeers = new Set(); // viewers keep watching across a streamer's restarts
 const locallyMutedProfilePeers = new Set();
 let participantProfilePeerId = '';
 let profileCacheDbPromise = null;
@@ -815,7 +816,8 @@ async function hydratePersistentSettings() {
   if (typeof durable.outputDeviceId === 'string') outputDeviceId = durable.outputDeviceId;
   if (durable.screenResolution) screenResolution = normalizeScreenResolution(durable.screenResolution);
   if (Number.isFinite(Number(durable.screenFps))) screenFps = clampNumber(durable.screenFps, 60, 30, 120);
-  if (Number.isFinite(Number(durable.screenBitrateMbps))) screenBitrateMbps = clampNumber(durable.screenBitrateMbps, 8, 2, 40);
+  if (Number.isFinite(Number(durable.screenBitrateMbps))) screenBitrateMbps = clampNumber(durable.screenBitrateMbps, 12, 2, 40);
+  if (screenBitrateMbps === 8 && localStorage.getItem('p2p-screen-bitrate-v32') !== '1') { screenBitrateMbps = 12; localStorage.setItem('p2p-screen-bitrate-v32', '1'); localStorage.setItem('p2p-screen-bitrate', '12'); queuePersistClientSettings({ screenBitrateMbps: 12 }); }
   if (durable.peerVolumes && typeof durable.peerVolumes === 'object' && !Array.isArray(durable.peerVolumes)) peerVolumePreferences = { ...durable.peerVolumes };
   if (durable.streamVolumes && typeof durable.streamVolumes === 'object' && !Array.isArray(durable.streamVolumes)) streamVolumePreferences = { ...durable.streamVolumes };
   if (noiseSuppressionMode === 'deep') {
@@ -946,7 +948,7 @@ function syncSettingsHubControls() {
 function persistSettingsStreamDefaults() {
   if (els.settingsScreenResolutionSelect) screenResolution = normalizeScreenResolution(els.settingsScreenResolutionSelect.value);
   if (els.settingsScreenFpsSelect) screenFps = clampNumber(els.settingsScreenFpsSelect.value, 60, 30, 120);
-  if (els.settingsScreenBitrateSlider) screenBitrateMbps = clampNumber(els.settingsScreenBitrateSlider.value, 8, 2, 40);
+  if (els.settingsScreenBitrateSlider) screenBitrateMbps = clampNumber(els.settingsScreenBitrateSlider.value, 12, 2, 40);
   localStorage.setItem('p2p-screen-resolution', screenResolution);
   localStorage.setItem('p2p-screen-fps', String(screenFps));
   localStorage.setItem('p2p-screen-bitrate', String(screenBitrateMbps));
@@ -1269,7 +1271,10 @@ function attachSocketHandlers(activeSocket) {
     if (isSelfOwnerNow && (!wasSelfOwner || ownerTakeoverPending)) finishOwnerTakeoverUi(true);
     for (const participant of participants) {
       const before = previousParticipants.get(participant.id);
-      if (participant.id !== socket?.id && participant.screenSharing && !before?.screenSharing) ignoredScreenPeers.add(participant.id);
+      if (participant.id !== socket?.id && participant.screenSharing && !before?.screenSharing) {
+        if (watchedScreenPeers.has(participant.id)) queueMicrotask(() => scheduleScreenSubscribeRetry(participant.id));
+        else ignoredScreenPeers.add(participant.id);
+      }
     }
     cacheParticipantProfiles(participants);
     hydrateParticipantProfilesFromCache(participants).catch(()=>{});
@@ -3063,7 +3068,7 @@ function persistScreenQuality() {
 function persistPickerScreenQuality() {
   screenResolution = normalizeScreenResolution(els.screenResolutionSelect?.value || screenResolution);
   screenFps = clampNumber(els.screenFpsSelect?.value, 60, 30, 120);
-  screenBitrateMbps = clampNumber(els.screenBitrateSlider?.value, 8, 2, 40);
+  screenBitrateMbps = clampNumber(els.screenBitrateSlider?.value, 12, 2, 40);
   persistScreenQuality();
   syncScreenQualityControls(false);
 }
@@ -3092,9 +3097,10 @@ async function tuneScreenSender(sender) {
       // The old value was maintain-framerate, which explicitly allows WebRTC to
       // slash the resolution under congestion. That is the "quality jumps" the UI
       // was showing. Keep resolution stable and drop frames first instead.
-      // 'balanced' lets WebRTC trade a little resolution for frame rate under
-      // congestion instead of freezing the picture (the old "stream lags").
-      params.degradationPreference = 'balanced';
+      // Keep the chosen resolution AND frame rate: with the host SFU the uplink is
+      // a single stream, so the encoder should spend bits, not shrink the picture.
+      // ('balanced' started streams at 720p/40 and was slow to climb back.)
+      params.degradationPreference = 'maintain-framerate-and-resolution';
       if ('priority' in params.encodings[0]) params.encodings[0].priority = 'medium';
       if ('networkPriority' in params.encodings[0]) params.encodings[0].networkPriority = 'medium';
     } else if (sender.track.kind === 'audio') {
@@ -3103,7 +3109,13 @@ async function tuneScreenSender(sender) {
       if ('priority' in params.encodings[0]) params.encodings[0].priority = 'high';
       if ('networkPriority' in params.encodings[0]) params.encodings[0].networkPriority = 'high';
     }
-    await sender.setParameters(params);
+    try {
+      await sender.setParameters(params);
+    } catch (error) {
+      if (params.degradationPreference !== 'maintain-framerate-and-resolution') throw error;
+      params.degradationPreference = 'maintain-resolution';
+      await sender.setParameters(params);
+    }
   } catch (error) {
     console.warn('Screen sender tuning failed', error);
   }
@@ -3158,7 +3170,16 @@ function updateActualScreenQuality() {
   }
   const size = settings.width && settings.height ? `${settings.width}×${settings.height}` : 'размер неизвестен';
   const fps = settings.frameRate ? `${Math.round(settings.frameRate)} FPS` : 'FPS неизвестен';
-  els.actualScreenQuality.textContent = `Сейчас: ${size} · ${fps} · лимит ${screenBitrateMbps} Мбит/с`;
+  els.actualScreenQuality.textContent = `Захват: ${size} · ${fps} · лимит ${screenBitrateMbps} Мбит/с`;
+  const sender = [...outgoingScreens.values()].find(state => state.videoSender)?.videoSender;
+  sender?.getStats?.().then(report => {
+    let out = null;
+    report.forEach(stat => { if (stat.type === 'outbound-rtp' && stat.kind === 'video') out = stat; });
+    if (!out || !els.actualScreenQuality) return;
+    const reason = { cpu: 'не хватает процессора', bandwidth: 'не хватает канала', none: 'нет', other: 'другое' }[out.qualityLimitationReason] || out.qualityLimitationReason || '—';
+    const route = outgoingScreens.has(SFU_PEER_ID) ? 'через хост' : `напрямую (${outgoingScreens.size})`;
+    els.actualScreenQuality.textContent = `Захват: ${size} · ${fps} · отправка: ${out.frameWidth || '?'}×${out.frameHeight || '?'} · ${Math.round(out.framesPerSecond || 0)} FPS · ${route} · кодер ${out.encoderImplementation || '—'} · ограничение: ${reason}`;
+  }).catch(() => {});
 }
 
 function updateLiveScreenAudioHint() {
@@ -3340,7 +3361,7 @@ function ensureIncomingScreen(peerId, sessionId, { sfu = false } = {}) {
   const pc = new RTCPeerConnection(sfu ? sfuRtcConfig() : rtcRoomConfig({ bundlePolicy: 'max-bundle' }));
   const state = {
     peerId, sessionId, pc, remoteStream: new MediaStream(), pendingIce: [],
-    videoReady: false, bytesReceived: 0, sfu
+    videoReady: false, bytesReceived: 0, sfu, createdAt: Date.now()
   };
   incomingScreens.set(key, state);
 
@@ -3377,8 +3398,9 @@ async function handleScreenSignal(from, type, data) {
 
   if (type === 'screen-subscribe') {
     if (!screenStream || !localScreenSessionId) return;
-    // While the host SFU serves this stream, viewers are answered by the host.
-    if (sfuActiveForStream() && outgoingScreens.has(SFU_PEER_ID)) return;
+    // Normally the host answers subscribes for SFU streams. If one still reaches
+    // us (publication not ready yet / lost), serve that viewer directly instead
+    // of leaving them on "connecting" forever.
     try {
       // Idempotent: repeated subscribe requests reuse the current session instead
       // of tearing down a connection that may already be halfway through ICE.
@@ -3412,6 +3434,11 @@ async function handleScreenSignal(from, type, data) {
     if (ignoredScreenPeers.has(from)) {
       sendSignal(from, 'screen-unsubscribe', { channel: 'screen', sessionId });
       return;
+    }
+    // A new session from this streamer replaces whatever we still hold from a
+    // previous one (a restart whose screen-stop got lost left a frozen tile).
+    for (const other of [...incomingScreens.values()]) {
+      if (other.peerId === from && other.sessionId !== sessionId) closeIncomingScreen(from, other.sessionId);
     }
     const state = ensureIncomingScreen(from, sessionId, { sfu: data.sfu === true });
     await state.pc.setRemoteDescription(data.description);
@@ -3453,8 +3480,8 @@ async function flushScreenIce(state) {
 
 function getIncomingScreen(peerId) {
   const candidates = [...incomingScreens.values()]
-    .filter(state => state.peerId === peerId && state.pc.connectionState !== 'closed')
-    .sort((a, b) => Number(b.videoReady) - Number(a.videoReady));
+    .filter(state => state.peerId === peerId && !['closed', 'failed'].includes(state.pc.connectionState))
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   return candidates[0] || null;
 }
 
@@ -3559,7 +3586,7 @@ function scheduleScreenSubscribeRetry(peerId) {
   const state = { timers:[] };
   screenSubscribeRetries.set(peerId, state);
   requestScreenSubscription(peerId);
-  for (const delay of [1200, 3200, 6500]) {
+  for (const delay of [1200, 3200, 6500, 11000]) {
     state.timers.push(setTimeout(() => {
       if (ignoredScreenPeers.has(peerId)) return clearScreenSubscribeRetry(peerId);
       const incoming = getIncomingScreen(peerId);
@@ -3567,13 +3594,14 @@ function scheduleScreenSubscribeRetry(peerId) {
       requestScreenSubscription(peerId);
     }, delay));
   }
-  state.timers.push(setTimeout(() => clearScreenSubscribeRetry(peerId), 9000));
+  state.timers.push(setTimeout(() => clearScreenSubscribeRetry(peerId), 14000));
 }
 
 async function stopWatchingStream(peerId) {
   if (!peerId || peerId === socket?.id) return;
   clearScreenSubscribeRetry(peerId);
   ignoredScreenPeers.add(peerId);
+  watchedScreenPeers.delete(peerId);
   closeIncomingScreen(peerId);
   sendSignal(peerId, 'screen-unsubscribe', { channel: 'screen' });
   if (focusedScreenPeerId === peerId) focusedScreenPeerId = null;
@@ -3585,6 +3613,7 @@ async function stopWatchingStream(peerId) {
 function resumeWatchingStream(peerId) {
   if (!peerId || peerId === socket?.id) return;
   ignoredScreenPeers.delete(peerId);
+  watchedScreenPeers.add(peerId);
   scheduleScreenSubscribeRetry(peerId);
   renderRoom();
   toast(`Подключаем стрим ${participantName(peerId)}…`, 'muted');
@@ -5282,3 +5311,6 @@ function syncRangeFill(input) {
 }
 document.addEventListener('input', event => { if (event.target?.type === 'range') syncRangeFill(event.target); }, true);
 setInterval(() => { document.querySelectorAll('input[type=range]').forEach(syncRangeFill); }, 400);
+
+// Live stream diagnostics refresh while the quality dialog is open.
+setInterval(() => { if (screenStream && document.getElementById('streamSettingsModal')?.classList.contains('visible')) updateActualScreenQuality(); }, 1000);

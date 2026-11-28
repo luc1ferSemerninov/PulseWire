@@ -361,7 +361,7 @@
             <div class="settings-card settings-grid-2">
               <div><label class="field-label" for="settingsScreenResolutionSelect">Разрешение</label><select id="settingsScreenResolutionSelect"><option value="source">Как у источника</option><option value="720p">1280×720</option><option value="1080p" selected>1920×1080</option><option value="1440p">2560×1440</option><option value="2160p">3840×2160</option></select></div>
               <div><label class="field-label" for="settingsScreenFpsSelect">FPS</label><select id="settingsScreenFpsSelect"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="90">90 FPS</option><option value="120">120 FPS</option></select></div>
-              <div class="settings-grid-span"><div class="range-setting-head"><div><strong>Битрейт</strong><span>Можно поменять и во время активной трансляции через ⚙ Качество.</span></div><output id="settingsScreenBitrateValue">8 Мбит/с</output></div><input id="settingsScreenBitrateSlider" type="range" min="2" max="40" step="1" value="8" /></div>
+              <div class="settings-grid-span"><div class="range-setting-head"><div><strong>Битрейт</strong><span>Можно поменять и во время активной трансляции через ⚙ Качество.</span></div><output id="settingsScreenBitrateValue">8 Мбит/с</output></div><input id="settingsScreenBitrateSlider" type="range" min="2" max="40" step="1" value="12" /></div>
             </div>
             <div class="settings-card stream-engine-card"><div><strong>Звук трансляции</strong><span>Источник выбирается в системном окне Windows. Звук подстраивается сам: весь экран — весь звук Windows, кроме PulseWire и голосов собеседников; окно — только звук этого приложения.</span></div>
               <label class="toggle-row compact-toggle"><div><strong>Передавать звук</strong><span>Можно переключить и во время трансляции через «Качество».</span></div><input id="shareSystemAudioToggle" type="checkbox" checked /></label></div>
@@ -421,7 +421,7 @@
 
         <label class="field-label" for="screenBitrateSlider">Битрейт</label>
         <div class="stream-bitrate-row">
-          <input id="screenBitrateSlider" type="range" min="2" max="40" step="1" value="8" />
+          <input id="screenBitrateSlider" type="range" min="2" max="40" step="1" value="12" />
           <output id="screenBitrateValue">8 Мбит/с</output>
         </div>
         <p class="screen-fps-hint">По умолчанию 1080p / 60 FPS / 8 Мбит/с. WebRTC старается использовать аппаратный H.264/VP9, держит разрешение и при нехватке канала в первую очередь снижает FPS, а не превращает картинку в мыло.</p>
@@ -459,7 +459,7 @@
 
       <label class="field-label" for="liveScreenBitrateSlider">Битрейт</label>
       <div class="stream-bitrate-row live-bitrate-row">
-        <input id="liveScreenBitrateSlider" type="range" min="2" max="40" step="1" value="8" />
+        <input id="liveScreenBitrateSlider" type="range" min="2" max="40" step="1" value="12" />
         <output id="liveScreenBitrateValue">8 Мбит/с</output>
       </div>
       <div id="actualScreenQuality" class="actual-stream-quality">Фактические параметры появятся после запуска трансляции.</div>

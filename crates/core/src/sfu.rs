@@ -167,7 +167,10 @@ impl Sfu {
             tokio::spawn(async move {
                 while let Some(job) = rx.recv().await {
                     let Some(sfu) = me.upgrade() else { break };
-                    sfu.run(job).await;
+                    // One stuck WebRTC call must never block this connection forever.
+                    if tokio::time::timeout(Duration::from_secs(20), sfu.run(job)).await.is_err() {
+                        tracing::warn!("SFU: job timed out");
+                    }
                 }
             });
             tx
@@ -287,11 +290,11 @@ impl Sfu {
                 pc
             }
         };
-        // The streamer's chosen bitrate (+15 % headroom) becomes the REMB ceiling, so
+        // The streamer's chosen bitrate (+30 % headroom) becomes the REMB ceiling, so
         // its browser does not flood the host with bandwidth probes.
         if let Some(kbps) = data.get("maxBitrateKbps").and_then(Value::as_f64).filter(|k| *k >= 300.0 && *k <= 60_000.0) {
             if let Some(p) = self.state.lock().unwrap().pubs.get_mut(publisher) {
-                p.remb_bps = (kbps * 1000.0 * 1.15) as f32;
+                p.remb_bps = (kbps * 1000.0 * 1.3) as f32;
             }
         }
         pc.set_remote_description(RTCSessionDescription::offer(sdp)?).await?;
@@ -337,7 +340,13 @@ impl Sfu {
                 if state == RTCPeerConnectionState::Failed {
                     if let Some(me) = me.upgrade() {
                         tracing::warn!("SFU: publisher {p} connection failed");
-                        me.stop_publication(&p, true).await;
+                        let sid = me.state.lock().unwrap().pubs.get(&p).map(|x| x.session_id.clone());
+                        tokio::spawn(async move {
+                            me.stop_publication(&p, true).await;
+                            if let Some(sid) = sid {
+                                me.send(&p, SFU_PEER_ID, "screen-stop", json!({"channel": "screen", "sessionId": sid, "sfuError": "соединение с хостом оборвалось"}));
+                            }
+                        });
                     }
                 }
             })
@@ -369,6 +378,7 @@ impl Sfu {
                     sfu.enqueue(format!("sub:{p}:{v}"), Job::AddTrack { publisher: p.clone(), viewer: v, track: local.clone() });
                 }
                 drop(sfu);
+                tokio::spawn(async move {
                 // Forward loop: read the publisher's RTP and fan it out unchanged, but
                 // only once per sequence number. Browsers probe bandwidth by re-sending
                 // old packets / padding; forwarding those multiplied traffic to every
@@ -402,6 +412,7 @@ impl Sfu {
                         last_report = Instant::now();
                     }
                 }
+                });
             })
         }));
     }
@@ -441,7 +452,7 @@ impl Sfu {
                 self.send(&v, publisher, "screen-stop", json!({"channel": "screen", "sessionId": publ.session_id}));
             }
         }
-        let _ = publ.pc.close().await;
+        close_detached(publ.pc);
         tracing::info!("SFU: publication of {publisher} closed");
     }
 
@@ -605,7 +616,9 @@ impl Sfu {
                 let Some(me) = me.upgrade() else { return };
                 match state {
                     RTCPeerConnectionState::Connected => me.request_keyframe(&p).await,
-                    RTCPeerConnectionState::Failed => me.close_subscription(&p, &v).await,
+                    RTCPeerConnectionState::Failed => {
+                        tokio::spawn(async move { me.close_subscription(&p, &v).await });
+                    }
                     _ => {}
                 }
             })
@@ -628,7 +641,7 @@ impl Sfu {
     async fn close_subscription(&self, publisher: &str, viewer: &str) {
         let sub = self.state.lock().unwrap().subs.remove(&(publisher.to_string(), viewer.to_string()));
         if let Some(sub) = sub {
-            let _ = sub.pc.close().await;
+            close_detached(sub.pc.clone());
             tracing::debug!("SFU: {viewer} stopped watching {} ({} tracks)", sub.publisher, sub.track_count);
         }
     }
@@ -639,7 +652,7 @@ impl Sfu {
             (st.pubs.drain().map(|(_, p)| p.pc).collect(), st.subs.drain().map(|(_, s)| s.pc).collect())
         };
         for pc in pubs.into_iter().chain(subs) {
-            let _ = pc.close().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), pc.close()).await;
         }
     }
 }
@@ -700,6 +713,12 @@ impl SeqFilter {
             false
         }
     }
+}
+
+fn close_detached(pc: Arc<RTCPeerConnection>) {
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(3), pc.close()).await;
+    });
 }
 
 enum Job {
