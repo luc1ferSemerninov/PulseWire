@@ -257,7 +257,7 @@ const els = Object.fromEntries([
   'shareSystemAudioToggle', 'screenResolutionSelect', 'screenFpsSelect', 'screenBitrateSlider', 'screenBitrateValue',
   'streamSettingsModal', 'liveScreenResolutionSelect', 'liveScreenFpsSelect', 'liveScreenBitrateSlider', 'liveScreenBitrateValue',
   'actualScreenQuality', 'applyLiveStreamSettingsButton', 'liveChangeScreenSourceButton', 'liveShareSystemAudioToggle', 'liveScreenAudioHint',
-  'settingsScreenResolutionSelect', 'settingsScreenFpsSelect', 'settingsScreenBitrateSlider', 'settingsScreenBitrateValue', 'ownStreamPreviewToggle',
+  'settingsScreenResolutionSelect', 'settingsScreenFpsSelect', 'settingsScreenBitrateSlider', 'settingsScreenBitrateValue', 'ownStreamPreviewToggle', 'streamBufferSlider', 'streamBufferValue',
   'updateCurrentVersion', 'updateLatestVersion', 'updateServerLabel', 'updateStatus', 'checkUpdateButton', 'installUpdateButton',
   'micTestButton', 'micTestState', 'speakerTestButton', 'speakerTestState', 'ownerTakeoverModal', 'ownerTakeoverPasswordInput', 'confirmOwnerTakeoverButton', 'gameModal', 'gameModalTitle', 'gameModalSubtitle', 'gameRestartButton', 'gameStopButton', 'gameStage', 'bootSplash', 'bootSplashText', 'bootSplashProgress'
 ].map(id => [id, document.getElementById(id)]));
@@ -366,6 +366,8 @@ let speakerTestAudio = null;
 let screenResolution = normalizeScreenResolution(localStorage.getItem('p2p-screen-resolution'));
 let screenFps = clampNumber(localStorage.getItem('p2p-screen-fps'), 60, 30, 120);
 let screenBitrateMbps = clampNumber(localStorage.getItem('p2p-screen-bitrate'), 12, 2, 40);
+// Viewer-side playout buffer for incoming streams (ms). Trades latency for smoothness.
+let streamBufferMs = clampNumber(localStorage.getItem('p2p-stream-buffer-ms'), 150, 0, 500);
 let focusedScreenPeerId = null;
 let fullscreenScreenPeerId = null;
 const mutedScreenPeers = new Set();
@@ -588,6 +590,17 @@ function bindUi() {
   els.settingsScreenResolutionSelect?.addEventListener('change', persistSettingsStreamDefaults);
   els.settingsScreenFpsSelect?.addEventListener('change', persistSettingsStreamDefaults);
   els.settingsScreenBitrateSlider?.addEventListener('input', persistSettingsStreamDefaults);
+  els.streamBufferSlider?.addEventListener('input', () => {
+    streamBufferMs = clampNumber(els.streamBufferSlider.value, 150, 0, 500);
+    if (els.streamBufferValue) els.streamBufferValue.textContent = streamBufferLabel();
+    localStorage.setItem('p2p-stream-buffer-ms', String(streamBufferMs));
+    queuePersistClientSettings({ streamBufferMs });
+    applyStreamBufferToAll();
+  });
+  document.addEventListener('click', event => {
+    const button = event.target?.closest?.('[data-stream-preset]');
+    if (button) applyStreamPreset(button.dataset.streamPreset);
+  });
   els.ownStreamPreviewToggle?.addEventListener('change', () => { ownStreamPreviewEnabled = Boolean(els.ownStreamPreviewToggle.checked); localStorage.setItem('p2p-own-stream-preview', ownStreamPreviewEnabled ? '1' : '0'); persistClientSettings({ ownStreamPreview: ownStreamPreviewEnabled }); renderScreenGrid(); renderVoiceGrid(); });
   els.checkUpdateButton?.addEventListener('click', () => checkForUpdates(false));
   els.installUpdateButton?.addEventListener('click', () => installAvailableUpdate());
@@ -816,6 +829,7 @@ async function hydratePersistentSettings() {
   if (typeof durable.outputDeviceId === 'string') outputDeviceId = durable.outputDeviceId;
   if (durable.screenResolution) screenResolution = normalizeScreenResolution(durable.screenResolution);
   if (Number.isFinite(Number(durable.screenFps))) screenFps = clampNumber(durable.screenFps, 60, 30, 120);
+  if (Number.isFinite(Number(durable.streamBufferMs))) streamBufferMs = clampNumber(durable.streamBufferMs, 150, 0, 500);
   if (Number.isFinite(Number(durable.screenBitrateMbps))) screenBitrateMbps = clampNumber(durable.screenBitrateMbps, 12, 2, 40);
   if (screenBitrateMbps === 8 && localStorage.getItem('p2p-screen-bitrate-v32') !== '1') { screenBitrateMbps = 12; localStorage.setItem('p2p-screen-bitrate-v32', '1'); localStorage.setItem('p2p-screen-bitrate', '12'); queuePersistClientSettings({ screenBitrateMbps: 12 }); }
   if (durable.peerVolumes && typeof durable.peerVolumes === 'object' && !Array.isArray(durable.peerVolumes)) peerVolumePreferences = { ...durable.peerVolumes };
@@ -938,6 +952,8 @@ function syncSettingsHubControls() {
   if (els.settingsScreenFpsSelect) els.settingsScreenFpsSelect.value = String(screenFps);
   if (els.settingsScreenBitrateSlider) els.settingsScreenBitrateSlider.value = String(screenBitrateMbps);
   if (els.settingsScreenBitrateValue) els.settingsScreenBitrateValue.textContent = `${screenBitrateMbps} Мбит/с`;
+  if (els.streamBufferSlider) els.streamBufferSlider.value = String(streamBufferMs);
+  if (els.streamBufferValue) els.streamBufferValue.textContent = streamBufferLabel();
   if (els.updateCurrentVersion) els.updateCurrentVersion.textContent = desktopInfo?.version || '—';
   if (els.updateServerLabel) els.updateServerLabel.textContent = connectedSignalHost || 'не подключён';
   if (els.controlSoundsToggle) els.controlSoundsToggle.checked = controlSoundsEnabled;
@@ -3369,6 +3385,7 @@ function ensureIncomingScreen(peerId, sessionId, { sfu = false } = {}) {
     sendRoomCandidate(peerId, 'screen', sessionId, event.candidate, { sfu });
   };
   pc.ontrack = event => {
+    applyStreamBuffer(event.receiver);
     const tracks = event.streams?.[0]?.getTracks?.() || [event.track];
     for (const track of tracks) addTrackOnce(state.remoteStream, track);
     if (event.track.kind === 'video') {
@@ -3476,6 +3493,49 @@ async function handleScreenSignal(from, type, data) {
 async function flushScreenIce(state) {
   const candidates = state.pendingIce.splice(0);
   for (const candidate of candidates) await state.pc.addIceCandidate(candidate);
+}
+
+function streamBufferLabel() {
+  return streamBufferMs ? `${streamBufferMs} мс` : 'минимум';
+}
+
+function applyStreamBuffer(receiver) {
+  if (!receiver) return;
+  try {
+    // jitterBufferTarget (ms) is the standard knob; playoutDelayHint (s) is the older Chromium one.
+    if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = streamBufferMs || null;
+    else if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = streamBufferMs / 1000;
+  } catch (error) {
+    console.warn('Stream buffer not applied', error);
+  }
+}
+
+function applyStreamBufferToAll() {
+  for (const state of incomingScreens.values()) {
+    for (const receiver of state.pc.getReceivers()) applyStreamBuffer(receiver);
+  }
+}
+
+const STREAM_PRESETS = {
+  '1080p60': { resolution: '1080p', fps: 60, bitrate: 12, label: '1080p · 60 FPS · 12 Мбит/с' },
+  '1440p60': { resolution: '1440p', fps: 60, bitrate: 20, label: '2K · 60 FPS · 20 Мбит/с' }
+};
+
+async function applyStreamPreset(name) {
+  const preset = STREAM_PRESETS[name];
+  if (!preset) return;
+  screenResolution = preset.resolution;
+  screenFps = preset.fps;
+  screenBitrateMbps = preset.bitrate;
+  persistScreenQuality();
+  queuePersistClientSettings({ screenResolution, screenFps, screenBitrateMbps });
+  syncScreenQualityControls(true);
+  if (els.settingsScreenResolutionSelect) els.settingsScreenResolutionSelect.value = screenResolution;
+  if (els.settingsScreenFpsSelect) els.settingsScreenFpsSelect.value = String(screenFps);
+  if (els.settingsScreenBitrateSlider) els.settingsScreenBitrateSlider.value = String(screenBitrateMbps);
+  if (els.settingsScreenBitrateValue) els.settingsScreenBitrateValue.textContent = `${screenBitrateMbps} Мбит/с`;
+  if (screenStream) await applyScreenCaptureQuality();
+  toast(`Трансляция: ${preset.label}${screenStream ? ' — применено на лету' : ''}`);
 }
 
 function getIncomingScreen(peerId) {

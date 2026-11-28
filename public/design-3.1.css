@@ -193,6 +193,11 @@ input[type=range]:active::-webkit-slider-thumb { transform: scale(1.08); }
   *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
 }
 
+/* Stream presets */
+.stream-presets { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 4px; }
+.stream-presets button { flex: 1 1 180px; }
+.stream-settings-modal .stream-presets { margin: 4px 0 14px; }
+
 /* Theme picker cards */
 .theme-choice-text strong { font-size: 13.5px !important; }
 .theme-choice-text span { font-size: 11.5px !important; margin-top: 3px; }

@@ -56,7 +56,7 @@ pub fn sanitize(patch: &Value) -> Map<String, Value> {
         let t = t.trim();
         clean.insert("themeAccent".into(), if accent_re.is_match(t) { t.to_lowercase() } else { String::new() }.into());
     }
-    let ranges: [(&str, f64, f64); 9] = [
+    let ranges: [(&str, f64, f64); 10] = [
         ("themeSoundPercent", 0.0, 100.0),
         ("uiScalePercent", 80.0, 140.0),
         ("chatScalePercent", 80.0, 180.0),
@@ -66,6 +66,7 @@ pub fn sanitize(patch: &Value) -> Map<String, Value> {
         ("masterOutputPercent", 0.0, 100.0),
         ("screenFps", 30.0, 120.0),
         ("screenBitrateMbps", 2.0, 40.0),
+        ("streamBufferMs", 0.0, 1000.0),
     ];
     for (k, min, max) in ranges {
         if let Some(v) = p.get(k).and_then(num) {

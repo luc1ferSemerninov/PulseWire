@@ -358,6 +358,7 @@
 
           <div class="settings-pane" data-settings-pane="stream">
             <div class="settings-page-intro"><h3>Трансляция</h3><p>Параметры трансляции через Chromium/WebRTC и локальный предпросмотр.</p></div>
+            <div class="settings-card"><div><strong>Быстрый выбор</strong><span>Для 2K 60 нужен канал ~20 Мбит/с у стримера и у каждого зрителя, и аппаратный кодер видеокарты. Что ограничивает — видно в «Качество» во время трансляции.</span></div><div class="stream-presets"><button type="button" class="secondary" data-stream-preset="1080p60">1080p · 60 · 12 Мбит/с</button><button type="button" class="secondary" data-stream-preset="1440p60">2K · 60 · 20 Мбит/с</button></div></div>
             <div class="settings-card settings-grid-2">
               <div><label class="field-label" for="settingsScreenResolutionSelect">Разрешение</label><select id="settingsScreenResolutionSelect"><option value="source">Как у источника</option><option value="720p">1280×720</option><option value="1080p" selected>1920×1080</option><option value="1440p">2560×1440</option><option value="2160p">3840×2160</option></select></div>
               <div><label class="field-label" for="settingsScreenFpsSelect">FPS</label><select id="settingsScreenFpsSelect"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="90">90 FPS</option><option value="120">120 FPS</option></select></div>
@@ -365,6 +366,7 @@
             </div>
             <div class="settings-card stream-engine-card"><div><strong>Звук трансляции</strong><span>Источник выбирается в системном окне Windows. Звук подстраивается сам: весь экран — весь звук Windows, кроме PulseWire и голосов собеседников; окно — только звук этого приложения.</span></div>
               <label class="toggle-row compact-toggle"><div><strong>Передавать звук</strong><span>Можно переключить и во время трансляции через «Качество».</span></div><input id="shareSystemAudioToggle" type="checkbox" checked /></label></div>
+            <div class="settings-card"><div class="range-setting-head"><div><strong>Буфер плавности (для просмотра)</strong><span>Сколько зритель держит видео в запасе. Больше — меньше рывков на неровной сети (Radmin), но картинка отстаёт от стримера на это время. 0 = минимальная задержка.</span></div><output id="streamBufferValue">150 мс</output></div><input id="streamBufferSlider" type="range" min="0" max="500" step="25" value="150" /></div>
             <div class="settings-card"><label class="toggle-row"><div><strong>Показывать свой стрим</strong><span>Если выключить, трансляция продолжится другим, но локальный предпросмотр исчезнет. Чужие трансляции никогда не открываются автоматически.</span></div><input id="ownStreamPreviewToggle" type="checkbox" checked /></label></div>
           </div>
 
@@ -440,6 +442,7 @@
       </div>
       <p class="stream-live-hint">Меняется прямо во время трансляции. Перезапускать демонстрацию не нужно.</p>
 
+<div class="stream-presets"><button type="button" class="secondary" data-stream-preset="1080p60">1080p · 60 · 12 Мбит/с</button><button type="button" class="secondary" data-stream-preset="1440p60">2K · 60 · 20 Мбит/с</button></div>
       <label class="field-label" for="liveScreenResolutionSelect">Разрешение</label>
       <select id="liveScreenResolutionSelect">
         <option value="source">Как у источника</option>
