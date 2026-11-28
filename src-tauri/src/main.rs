@@ -384,7 +384,15 @@ fn main() {
             let addr = tauri::async_runtime::block_on(ui::start(shared.clone()))?;
             let origin = format!("http://127.0.0.1:{}", addr.port());
             let bridge = include_str!("bridge.js").replace("__PW_ORIGIN__", &origin).replace("__PW_TOKEN__", &token);
-            let url: tauri::Url = origin.parse()?;
+            // Diagnostics: PULSEWIRE_TEST_URL=http://127.0.0.1:<port>/... opens a local test
+            // page in the real PulseWire WebView2 (codec/encoder checks). Loopback only.
+            let test_url = std::env::var("PULSEWIRE_TEST_URL").ok().filter(|u| u.starts_with("http://127.0.0.1:"));
+            let url: tauri::Url = test_url.as_deref().unwrap_or(&origin).parse()?;
+            let mut browser_args = String::from("--autoplay-policy=no-user-gesture-required --disable-features=WebRtcWgcRequireBorder,msWebOOUI,msPdfOOUI,msSmartScreenProtection");
+            if let Ok(extra) = std::env::var("PULSEWIRE_EXTRA_BROWSER_ARGS") {
+                browser_args.push(' ');
+                browser_args.push_str(&extra);
+            }
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("PulseWire")
                 .inner_size(1440.0, 900.0)
@@ -393,12 +401,10 @@ fn main() {
                 .initialization_script(&bridge)
                 .zoom_hotkeys_enabled(false)
                 .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
-                .additional_browser_args(
-                    "--autoplay-policy=no-user-gesture-required --disable-features=WebRtcWgcRequireBorder,msWebOOUI,msPdfOOUI,msSmartScreenProtection",
-                );
+                .additional_browser_args(&browser_args);
             let window = builder.build()?;
             #[cfg(windows)]
-            grant_webview_permissions(&window, origin.clone());
+            grant_webview_permissions(&window, test_url.as_deref().map(|u| u.split('/').take(3).collect::<Vec<_>>().join("/")).unwrap_or_else(|| origin.clone()));
             if let Err(e) = build_tray(app) {
                 tracing::warn!("Tray icon unavailable: {e}");
             }

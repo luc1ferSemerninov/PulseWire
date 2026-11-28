@@ -364,7 +364,7 @@ let localScreenSessionId = null;
 let micMonitorElement = null;
 let speakerTestAudio = null;
 let screenResolution = normalizeScreenResolution(localStorage.getItem('p2p-screen-resolution'));
-let screenFps = clampNumber(localStorage.getItem('p2p-screen-fps'), 60, 30, 120);
+let screenFps = clampNumber(localStorage.getItem('p2p-screen-fps'), 60, 30, 60);
 let screenBitrateMbps = clampNumber(localStorage.getItem('p2p-screen-bitrate'), 12, 2, 40);
 // Viewer-side playout buffer for incoming streams (ms). Trades latency for smoothness.
 // What the encoder keeps when the network is short: 'fps' (games, default) or 'resolution' (text).
@@ -832,7 +832,7 @@ async function hydratePersistentSettings() {
   if (durable.hotkeys && typeof durable.hotkeys === 'object' && !Array.isArray(durable.hotkeys)) hotkeys = { ...DEFAULT_HOTKEYS, ...durable.hotkeys };
   if (typeof durable.outputDeviceId === 'string') outputDeviceId = durable.outputDeviceId;
   if (durable.screenResolution) screenResolution = normalizeScreenResolution(durable.screenResolution);
-  if (Number.isFinite(Number(durable.screenFps))) screenFps = clampNumber(durable.screenFps, 60, 30, 120);
+  if (Number.isFinite(Number(durable.screenFps))) screenFps = clampNumber(durable.screenFps, 60, 30, 60);
   if (durable.screenPriority === 'fps' || durable.screenPriority === 'resolution') screenPriority = durable.screenPriority;
   if (Number.isFinite(Number(durable.streamBufferMs))) streamBufferMs = clampNumber(durable.streamBufferMs, 150, 0, 500);
   if (Number.isFinite(Number(durable.screenBitrateMbps))) screenBitrateMbps = clampNumber(durable.screenBitrateMbps, 12, 2, 40);
@@ -969,7 +969,7 @@ function syncSettingsHubControls() {
 
 function persistSettingsStreamDefaults() {
   if (els.settingsScreenResolutionSelect) screenResolution = normalizeScreenResolution(els.settingsScreenResolutionSelect.value);
-  if (els.settingsScreenFpsSelect) screenFps = clampNumber(els.settingsScreenFpsSelect.value, 60, 30, 120);
+  if (els.settingsScreenFpsSelect) screenFps = clampNumber(els.settingsScreenFpsSelect.value, 60, 30, 60);
   if (els.settingsScreenBitrateSlider) screenBitrateMbps = clampNumber(els.settingsScreenBitrateSlider.value, 12, 2, 40);
   localStorage.setItem('p2p-screen-resolution', screenResolution);
   localStorage.setItem('p2p-screen-fps', String(screenFps));
@@ -3036,13 +3036,22 @@ async function prepareScreenAudioTrack(track) {
 }
 
 function buildScreenVideoConstraints(resolution = screenResolution, fps = screenFps) {
-  const size = screenResolutionSize(resolution);
-  const constraints = { frameRate: { ideal: fps, max: fps } };
-  if (size) {
-    constraints.width = { ideal: size[0], max: size[0] };
-    constraints.height = { ideal: size[1], max: size[1] };
-  }
-  return constraints;
+  // Capture at the source's native size and only cap the frame rate. Asking the
+  // capturer for a smaller size (e.g. 1920x1080 on a 2560x1440 monitor) made
+  // Chromium shrink the desktop into the old frame and pad the rest with black
+  // (the picture sat in the top-left 75 % of the stream). The resolution choice
+  // is applied by the GPU encoder instead - see screenScaleDownBy().
+  void resolution;
+  return { frameRate: { ideal: fps, max: fps } };
+}
+
+function screenScaleDownBy(track) {
+  const size = screenResolutionSize(screenResolution);
+  const settings = track?.getSettings?.() || {};
+  if (!size || !settings.width || !settings.height) return 1;
+  // Fit inside the chosen box (e.g. 1920x1080) keeping the source aspect ratio.
+  const factor = Math.max(settings.width / size[0], settings.height / size[1]);
+  return factor > 1.01 ? Math.round(factor * 1000) / 1000 : 1;
 }
 
 function screenContentHint() {
@@ -3067,6 +3076,16 @@ async function setScreenPriority(value) {
   if (screenStream) await applyScreenCaptureQuality();
 }
 
+function h264ProfileRank(fmtp) {
+  // Measured in PulseWire's WebView2: High (64xxxx) and Main (4dxxxx) go to the GPU
+  // encoder (D3D12VideoEncodeAccelerator), Constrained Baseline (42e01f) silently
+  // falls back to OpenH264 on the CPU. Prefer the profiles the GPU takes.
+  const line = String(fmtp || '');
+  if (!/packetization-mode=1/i.test(line)) return 9;
+  const profile = (/profile-level-id=([0-9a-f]{2})/i.exec(line)?.[1] || '').toLowerCase();
+  return { '64': 0, '4d': 1, '42': 2 }[profile] ?? 3;
+}
+
 function preferHardwareScreenCodecs(transceiver) {
   if (!transceiver?.setCodecPreferences || !globalThis.RTCRtpSender?.getCapabilities) return;
   try {
@@ -3082,9 +3101,7 @@ function preferHardwareScreenCodecs(transceiver) {
       // available. They are preferred for predictable bandwidth and much lower CPU
       // than throwing raw desktop frames at a software codec.
       if (mime === 'video/h265' || mime === 'video/hevc') return 0;
-      if (mime === 'video/h264') {
-        return /packetization-mode=1/i.test(codec.sdpFmtpLine || '') ? 1 : 2;
-      }
+      if (mime === 'video/h264') return 1 + h264ProfileRank(codec.sdpFmtpLine) / 10;
       if (mime === 'video/vp9') return 3;
       if (mime === 'video/av1') return 4;
       if (mime === 'video/vp8') return 5;
@@ -3105,7 +3122,7 @@ function persistScreenQuality() {
 
 function persistPickerScreenQuality() {
   screenResolution = normalizeScreenResolution(els.screenResolutionSelect?.value || screenResolution);
-  screenFps = clampNumber(els.screenFpsSelect?.value, 60, 30, 120);
+  screenFps = clampNumber(els.screenFpsSelect?.value, 60, 30, 60);
   screenBitrateMbps = clampNumber(els.screenBitrateSlider?.value, 12, 2, 40);
   persistScreenQuality();
   syncScreenQualityControls(false);
@@ -3131,7 +3148,7 @@ async function tuneScreenSender(sender) {
     if (sender.track.kind === 'video') {
       params.encodings[0].maxFramerate = screenFps;
       params.encodings[0].maxBitrate = screenBitrateMbps * 1_000_000;
-      params.encodings[0].scaleResolutionDownBy = 1;
+      params.encodings[0].scaleResolutionDownBy = screenScaleDownBy(sender.track);
       // The old value was maintain-framerate, which explicitly allows WebRTC to
       // slash the resolution under congestion. That is the "quality jumps" the UI
       // was showing. Keep resolution stable and drop frames first instead.
@@ -3214,6 +3231,9 @@ function updateActualScreenQuality() {
     const reason = { cpu: 'не хватает процессора', bandwidth: 'не хватает канала', none: 'нет', other: 'другое' }[out.qualityLimitationReason] || out.qualityLimitationReason || '—';
     const route = outgoingScreens.has(SFU_PEER_ID) ? 'через хост' : `напрямую (${outgoingScreens.size})`;
     els.actualScreenQuality.textContent = `Захват: ${size} · ${fps} · отправка: ${out.frameWidth || '?'}×${out.frameHeight || '?'} · ${Math.round(out.framesPerSecond || 0)} FPS · ${route} · кодер ${out.encoderImplementation || '—'} · ограничение: ${reason}`;
+    if (/openh264|libvpx|libaom/i.test(out.encoderImplementation || '')) {
+      els.actualScreenQuality.textContent += ' · ⚠ кодирует процессор, а не видеокарта: обнови драйвер видеокарты и закрой другие программы, которые пишут/стримят видео (OBS, ShadowPlay, Discord-стрим)';
+    }
   }).catch(() => {});
 }
 
@@ -3242,7 +3262,7 @@ function openLiveStreamSettings() {
 async function applyLiveScreenSettings() {
   if (!screenStream) return toast('Трансляция уже остановлена', 'muted');
   screenResolution = normalizeScreenResolution(els.liveScreenResolutionSelect?.value || screenResolution);
-  screenFps = clampNumber(els.liveScreenFpsSelect?.value, screenFps, 30, 120);
+  screenFps = clampNumber(els.liveScreenFpsSelect?.value, screenFps, 30, 60);
   screenBitrateMbps = clampNumber(els.liveScreenBitrateSlider?.value, screenBitrateMbps, 2, 40);
   persistScreenQuality();
   syncScreenQualityControls(true);
@@ -3288,7 +3308,7 @@ function preferSfuScreenCodecs(transceiver) {
     const rank = codec => {
       const mime = String(codec.mimeType || '').toLowerCase();
       const fmtp = String(codec.sdpFmtpLine || '');
-      if (mime === 'video/h264') return /packetization-mode=1/.test(fmtp) ? (/profile-level-id=42e01f/i.test(fmtp) ? 0 : 1) : 3;
+      if (mime === 'video/h264') return h264ProfileRank(fmtp) / 10;
       if (mime === 'video/vp8') return 2;
       if (mime === 'video/vp9') return 4;
       if (/^video\/(rtx|red|ulpfec|flexfec)/.test(mime)) return 10;
