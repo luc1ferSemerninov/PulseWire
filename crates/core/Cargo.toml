@@ -23,7 +23,12 @@ regex.workspace = true
 scrypt = { version = "0.11", default-features = false }
 subtle = "2"
 turn = "0.10"
+webrtc = "=0.13.0"
+socket2 = { version = "0.5", features = ["all"] }
 webrtc-util = { version = "0.11", default-features = false, features = ["conn", "vnet"] }
 if-addrs = "0.13"
 tower-http = { version = "0.5", features = ["cors"] }
 tokio-util = { version = "0.7", features = ["io"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Networking_WinSock"] }

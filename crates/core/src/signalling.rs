@@ -5,6 +5,7 @@
 //! older clients keep working against a Rust host.
 
 use crate::game::{create_game_session, GameSession, Participant};
+use crate::sfu::{Sfu, SFU_PEER_ID};
 use crate::util::{collapse_ws, now_ms, random_bytes, base64url, take_chars};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -44,6 +45,8 @@ pub struct SignallingConfig {
     pub update_dir: Option<UpdateDirProvider>,
     pub update_only: bool,
     pub owner_takeover_password: String,
+    /// Screen-share SFU: streams go streamer -> host -> viewers instead of a mesh.
+    pub sfu: Option<Arc<Sfu>>,
 }
 
 impl Default for SignallingConfig {
@@ -57,6 +60,7 @@ impl Default for SignallingConfig {
             update_dir: None,
             update_only: false,
             owner_takeover_password: std::env::var("PULSEWIRE_OWNER_TAKEOVER_PASSWORD").unwrap_or_else(|_| DEFAULT_OWNER_TAKEOVER_PASSWORD.to_string()),
+            sfu: None,
         }
     }
 }
@@ -292,7 +296,17 @@ impl SignallingServer {
             let id = persistent_room_id(name);
             rooms.insert(id.clone(), Room::new(id, name.clone(), true));
         }
-        Arc::new(SignallingServer { cfg, room_limit, persistent_names, hub: Mutex::new(Hub { rooms, clients: HashMap::new() }), shutdown: CancellationToken::new(), started: Mutex::new(false) })
+        let sfu = cfg.sfu.clone();
+        let server = Arc::new(SignallingServer { cfg, room_limit, persistent_names, hub: Mutex::new(Hub { rooms, clients: HashMap::new() }), shutdown: CancellationToken::new(), started: Mutex::new(false) });
+        if let Some(sfu) = sfu {
+            let weak = Arc::downgrade(&server);
+            sfu.set_output(Arc::new(move |to: &str, from: &str, kind: &str, data: Value| {
+                if let Some(srv) = weak.upgrade() {
+                    srv.hub.lock().unwrap().send(to, "signal", json!({"from": from, "type": kind, "data": data}));
+                }
+            }));
+        }
+        server
     }
 
     pub fn port(&self) -> u16 {
@@ -485,6 +499,9 @@ impl SignallingServer {
     }
 
     fn leave_current_room(self: &Arc<Self>, hub: &mut Hub, cid: &str, notify: bool, reason: &str) {
+        if let Some(sfu) = &self.cfg.sfu {
+            sfu.client_left(cid);
+        }
         let Some(c) = hub.clients.get_mut(cid) else { return };
         let Some(room_id) = c.room_id.take() else { return };
         c.server_muted = false;
@@ -858,10 +875,18 @@ impl SignallingServer {
                 let target = s(payload.get("target"));
                 let kind = s(payload.get("type"));
                 let room = &hub.rooms[&rid];
-                if !room.has_member(&target) || !["offer", "answer", "ice-candidate", "screen-stop", "screen-subscribe", "screen-unsubscribe"].contains(&kind.as_str()) {
+                if !["offer", "answer", "ice-candidate", "screen-stop", "screen-subscribe", "screen-unsubscribe"].contains(&kind.as_str()) {
                     return;
                 }
                 let mut data = payload.get("data").cloned().unwrap_or(Value::Null);
+                if let Some(sfu) = &self.cfg.sfu {
+                    if (target == SFU_PEER_ID || room.has_member(&target)) && sfu.route(cid, &target, &kind, &data) {
+                        return;
+                    }
+                }
+                if !room.has_member(&target) {
+                    return;
+                }
                 if room.media_mode == "relay" {
                     if kind == "ice-candidate" && !relay_candidate_only(data.get("candidate")) {
                         return;
@@ -1065,7 +1090,8 @@ async fn config_handler(State(srv): State<Arc<SignallingServer>>, headers: Heade
             "mediaRoute": if turn.is_empty() { "p2p" } else { "hybrid" }, "updateOnly": srv.cfg.update_only, "legacyUpdateCompatible": true,
             "roomMediaModeSwitch": true, "defaultRoomMediaMode": "auto", "turnCredentialExpiresAt": null, "maxRoomSize": srv.room_limit,
             "signalPort": srv.cfg.port, "updatesAvailable": updates, "updateVersion": srv.update_version(), "updateManifest": "/update/manifest.json",
-            "defaultRooms": srv.persistent_names, "server": "pulsewire-rust"
+            "defaultRooms": srv.persistent_names, "server": "pulsewire-rust",
+            "sfu": srv.cfg.sfu.is_some(), "sfuPorts": srv.cfg.sfu.as_ref().map(|s| { let (a, b) = s.port_range(); format!("{a}-{b}") })
         }),
     )
 }

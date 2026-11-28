@@ -355,7 +355,9 @@ if (!localStorage.getItem('pulsewire-mic-v3-migrated')) {
   localStorage.setItem('p2p-auto-gain', autoGainEnabled ? '1' : '0');
 }
 const peers = new Map(); // one voice-only RTCPeerConnection per participant
-const outgoingScreens = new Map(); // peerId -> screen sender session
+const outgoingScreens = new Map(); // peerId -> screen sender session ('__sfu__' = host SFU)
+const SFU_PEER_ID = '__sfu__';
+let sfuFallbackSession = null; // session id for which the SFU failed -> peer-to-peer mesh
 const incomingScreens = new Map(); // `${peerId}:${sessionId}` -> screen receiver session
 const screenSubscribeRetries = new Map(); // peerId -> retry timers while viewer explicitly waits
 let localScreenSessionId = null;
@@ -1445,8 +1447,13 @@ function candidateIsRelay(candidate) {
   return /(?:^|\\s)typ\\s+relay(?:\\s|$)/i.test(String(candidate.candidate || candidate || ''));
 }
 
-function sendRoomCandidate(peerId, channel, sessionId, candidate) {
+function sendRoomCandidate(peerId, channel, sessionId, candidate, { sfu = false } = {}) {
   if (!candidate) return;
+  if (sfu || peerId === SFU_PEER_ID) {
+    const payload = { channel, candidate, sfu: true };
+    if (sessionId) payload.sessionId = sessionId;
+    return sendSignal(peerId, 'ice-candidate', payload);
+  }
   const mode = currentRoomMediaMode();
   // AUTO intentionally sends BOTH direct and relay candidates. Never filter the
   // TURN candidate away just because P2P exists, and never filter P2P away just
@@ -1593,6 +1600,7 @@ async function connectToHost(rawHost) {
     config.defaultRoomMediaMode = normalizeRoomMediaMode(remoteConfig.defaultRoomMediaMode || 'auto');
     config.turnCredentialExpiresAt = Number(remoteConfig.turnCredentialExpiresAt || 0) || null;
     config.updatesAvailable = remoteConfig.updatesAvailable !== false;
+    config.sfu = remoteConfig.sfu === true;
 
     const hasTurn = relayIceServers(config.iceServers).length > 0;
     if (hasTurn) {
@@ -3084,7 +3092,9 @@ async function tuneScreenSender(sender) {
       // The old value was maintain-framerate, which explicitly allows WebRTC to
       // slash the resolution under congestion. That is the "quality jumps" the UI
       // was showing. Keep resolution stable and drop frames first instead.
-      params.degradationPreference = 'maintain-resolution';
+      // 'balanced' lets WebRTC trade a little resolution for frame rate under
+      // congestion instead of freezing the picture (the old "stream lags").
+      params.degradationPreference = 'balanced';
       if ('priority' in params.encodings[0]) params.encodings[0].priority = 'medium';
       if ('networkPriority' in params.encodings[0]) params.encodings[0].networkPriority = 'medium';
     } else if (sender.track.kind === 'audio') {
@@ -3130,6 +3140,9 @@ async function applyScreenCaptureQuality() {
   track.contentHint = screenContentHint();
   for (const state of outgoingScreens.values()) {
     for (const sender of state.pc.getSenders()) await tuneScreenSender(sender);
+    // The host caps the streamer with REMB from the last offer: re-offer so a new
+    // bitrate limit reaches it.
+    if (state.sfu && state.pc.signalingState === 'stable') renegotiateOutgoingScreen(state).catch(error => console.warn('SFU re-offer failed', error));
   }
   updateActualScreenQuality();
   renderScreenGrid();
@@ -3200,13 +3213,63 @@ async function applyLiveScreenSettings() {
   toast(`Стрим: ${screenResolution === 'source' ? 'источник' : screenResolution} · ${screenFps} FPS · ${screenBitrateMbps} Мбит/с · звук ${wantedAudio ? 'вкл.' : 'выкл.'}`);
 }
 
+function sfuRtcConfig(extra = {}) {
+  // The SFU runs on the host we are already connected to: go straight to it.
+  return { iceServers: [], iceTransportPolicy: 'all', bundlePolicy: 'max-bundle', ...extra };
+}
+
+function sfuActiveForStream() {
+  return Boolean(config.sfu && localScreenSessionId && sfuFallbackSession !== localScreenSessionId);
+}
+
+function preferSfuScreenCodecs(transceiver) {
+  // The host forwards packets as-is, so every viewer must decode the codec the
+  // streamer picks. H.264 (hardware encode/decode everywhere) first, then VP8.
+  if (!transceiver?.setCodecPreferences || !globalThis.RTCRtpSender?.getCapabilities) return;
+  try {
+    const codecs = RTCRtpSender.getCapabilities('video')?.codecs || [];
+    const rank = codec => {
+      const mime = String(codec.mimeType || '').toLowerCase();
+      const fmtp = String(codec.sdpFmtpLine || '');
+      if (mime === 'video/h264') return /packetization-mode=1/.test(fmtp) ? (/profile-level-id=42e01f/i.test(fmtp) ? 0 : 1) : 3;
+      if (mime === 'video/vp8') return 2;
+      if (mime === 'video/vp9') return 4;
+      if (/^video\/(rtx|red|ulpfec|flexfec)/.test(mime)) return 10;
+      return 20;
+    };
+    const sorted = [...codecs].filter(codec => rank(codec) < 20).sort((a, b) => rank(a) - rank(b));
+    if (sorted.length) transceiver.setCodecPreferences(sorted);
+  } catch (error) {
+    console.warn('SFU codec preference failed', error);
+  }
+}
+
+async function startSfuPublish() {
+  if (!sfuActiveForStream()) return null;
+  try {
+    return await startOutgoingScreen(SFU_PEER_ID);
+  } catch (error) {
+    console.warn('SFU publish failed, falling back to peer-to-peer streams', error);
+    fallbackFromSfu('не удалось подключиться к хосту');
+    return null;
+  }
+}
+
+function fallbackFromSfu(reason = '') {
+  if (!localScreenSessionId || sfuFallbackSession === localScreenSessionId) return;
+  sfuFallbackSession = localScreenSessionId;
+  closeOutgoingScreen(SFU_PEER_ID, false);
+  toast(`Трансляция через хост недоступна${reason ? ` (${reason})` : ''}. Перехожу на прямую раздачу.`, 'error');
+}
+
 async function startOutgoingScreen(peerId) {
   if (!screenStream || !localScreenSessionId) return null;
   // Screen transport is intentionally independent from the voice PeerConnection.
   // A viewer is allowed to watch as long as they are still a member of this room.
   // Requiring peers.has(peerId) made screen-subscribe silently disappear whenever
   // the voice transport was still being built or had just been rebuilt.
-  if (!participants.some(participant => participant.id === peerId)) {
+  const viaSfu = peerId === SFU_PEER_ID;
+  if (!viaSfu && !participants.some(participant => participant.id === peerId)) {
     console.warn('Ignoring screen subscribe from non-room participant', peerId);
     return null;
   }
@@ -3219,8 +3282,8 @@ async function startOutgoingScreen(peerId) {
   const audioTrack = screenStream.getAudioTracks()[0] || null;
   if (audioTrack) await prepareScreenAudioTrack(audioTrack);
 
-  const pc = new RTCPeerConnection(rtcRoomConfig({ bundlePolicy: 'max-bundle' }));
-  const state = { peerId, sessionId: localScreenSessionId, pc, pendingIce: [], bytesSent: 0, videoSender: null, audioSender: null };
+  const pc = new RTCPeerConnection(viaSfu ? sfuRtcConfig() : rtcRoomConfig({ bundlePolicy: 'max-bundle' }));
+  const state = { peerId, sessionId: localScreenSessionId, pc, pendingIce: [], bytesSent: 0, videoSender: null, audioSender: null, sfu: viaSfu };
   outgoingScreens.set(peerId, state);
 
   // Do not bind the transceivers to the synthetic combined MediaStream. The process
@@ -3229,7 +3292,8 @@ async function startOutgoingScreen(peerId) {
   // assembles them into its own MediaStream in ontrack.
   const videoTx = pc.addTransceiver(videoTrack, { direction: 'sendonly' });
   state.videoSender = videoTx.sender;
-  preferHardwareScreenCodecs(videoTx);
+  if (viaSfu) preferSfuScreenCodecs(videoTx);
+  else preferHardwareScreenCodecs(videoTx);
   await tuneScreenSender(videoTx.sender);
 
   if (audioTrack && audioTrack.readyState === 'live') {
@@ -3239,9 +3303,14 @@ async function startOutgoingScreen(peerId) {
   }
 
   pc.onicecandidate = event => {
-    sendRoomCandidate(peerId, 'screen', state.sessionId, event.candidate);
+    sendRoomCandidate(peerId, 'screen', state.sessionId, event.candidate, { sfu: viaSfu });
   };
   pc.onconnectionstatechange = () => {
+    if (viaSfu) {
+      if (pc.connectionState === 'failed') fallbackFromSfu('соединение с хостом оборвалось');
+      renderRoom();
+      return;
+    }
     if (pc.connectionState === 'connected' && currentRoomMediaMode() === 'relay') enforceSelectedRelay(pc, `Экран · ${participantName(peerId)}`).catch(() => {});
     if (pc.connectionState === 'failed') toast(`Экран не дошёл до ${participantName(peerId)}`, 'error');
     renderRoom();
@@ -3251,26 +3320,32 @@ async function startOutgoingScreen(peerId) {
   const tunedOffer = { type: offer.type, sdp: tuneScreenAudioSdp(offer.sdp) };
   await pc.setLocalDescription(tunedOffer);
   sendSignal(peerId, 'offer', {
-    channel: 'screen', sessionId: state.sessionId, description: pc.localDescription
+    channel: 'screen', sessionId: state.sessionId, description: pc.localDescription,
+    ...(viaSfu ? { maxBitrateKbps: screenBitrateMbps * 1000 } : {})
   });
   return state;
 }
 
-function ensureIncomingScreen(peerId, sessionId) {
+function ensureIncomingScreen(peerId, sessionId, { sfu = false } = {}) {
   const key = screenKey(peerId, sessionId);
-  if (incomingScreens.has(key)) return incomingScreens.get(key);
+  if (incomingScreens.has(key)) {
+    const existing = incomingScreens.get(key);
+    // The host took over a stream that started peer-to-peer: rebuild for the SFU.
+    if (!sfu || existing.sfu) return existing;
+    closeIncomingScreen(peerId, sessionId);
+  }
 
   // Для входящего screen-share НЕ создаём локальные transceiver заранее.
   // Они создадутся строго из remote SDP, поэтому видео/системный звук сохраняют свои роли.
-  const pc = new RTCPeerConnection(rtcRoomConfig({ bundlePolicy: 'max-bundle' }));
+  const pc = new RTCPeerConnection(sfu ? sfuRtcConfig() : rtcRoomConfig({ bundlePolicy: 'max-bundle' }));
   const state = {
     peerId, sessionId, pc, remoteStream: new MediaStream(), pendingIce: [],
-    videoReady: false, bytesReceived: 0
+    videoReady: false, bytesReceived: 0, sfu
   };
   incomingScreens.set(key, state);
 
   pc.onicecandidate = event => {
-    sendRoomCandidate(peerId, 'screen', sessionId, event.candidate);
+    sendRoomCandidate(peerId, 'screen', sessionId, event.candidate, { sfu });
   };
   pc.ontrack = event => {
     const tracks = event.streams?.[0]?.getTracks?.() || [event.track];
@@ -3286,7 +3361,7 @@ function ensureIncomingScreen(peerId, sessionId) {
     renderRoom();
   };
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === 'connected' && currentRoomMediaMode() === 'relay') enforceSelectedRelay(pc, `Входящий экран · ${participantName(peerId)}`).catch(() => {});
+    if (!sfu && pc.connectionState === 'connected' && currentRoomMediaMode() === 'relay') enforceSelectedRelay(pc, `Входящий экран · ${participantName(peerId)}`).catch(() => {});
     if (['failed', 'closed'].includes(pc.connectionState)) renderRoom();
   };
   return state;
@@ -3295,8 +3370,15 @@ function ensureIncomingScreen(peerId, sessionId) {
 async function handleScreenSignal(from, type, data) {
   const sessionId = String(data.sessionId || '');
 
+  if (from === SFU_PEER_ID && type === 'screen-stop') {
+    if (sessionId === localScreenSessionId) fallbackFromSfu(String(data.sfuError || ''));
+    return;
+  }
+
   if (type === 'screen-subscribe') {
     if (!screenStream || !localScreenSessionId) return;
+    // While the host SFU serves this stream, viewers are answered by the host.
+    if (sfuActiveForStream() && outgoingScreens.has(SFU_PEER_ID)) return;
     try {
       // Idempotent: repeated subscribe requests reuse the current session instead
       // of tearing down a connection that may already be halfway through ICE.
@@ -3331,7 +3413,7 @@ async function handleScreenSignal(from, type, data) {
       sendSignal(from, 'screen-unsubscribe', { channel: 'screen', sessionId });
       return;
     }
-    const state = ensureIncomingScreen(from, sessionId);
+    const state = ensureIncomingScreen(from, sessionId, { sfu: data.sfu === true });
     await state.pc.setRemoteDescription(data.description);
     await flushScreenIce(state);
     const answer = await state.pc.createAnswer();
@@ -3358,7 +3440,7 @@ async function handleScreenSignal(from, type, data) {
       return;
     }
     if (ignoredScreenPeers.has(from)) return;
-    const incoming = ensureIncomingScreen(from, sessionId);
+    const incoming = ensureIncomingScreen(from, sessionId, { sfu: data.sfu === true });
     if (incoming.pc.remoteDescription) await incoming.pc.addIceCandidate(data.candidate);
     else incoming.pendingIce.push(data.candidate);
   }
@@ -3785,6 +3867,8 @@ async function activateScreenStream(stream) {
   // Локальный preview рисуем сразу, а screen PeerConnection создаём отдельно для каждого peer.
   playControlSound('stream-start');
   renderRoom();
+  // Host SFU: one upload to the host, the host serves every viewer.
+  await startSfuPublish();
   emitPresence({ screenSharing: true });
   renderRoom();
 }
@@ -3795,7 +3879,8 @@ async function renegotiateOutgoingScreen(state) {
   const tunedOffer = { type: offer.type, sdp: tuneScreenAudioSdp(offer.sdp) };
   await state.pc.setLocalDescription(tunedOffer);
   sendSignal(state.peerId, 'offer', {
-    channel: 'screen', sessionId: state.sessionId, description: state.pc.localDescription
+    channel: 'screen', sessionId: state.sessionId, description: state.pc.localDescription,
+    ...(state.sfu ? { maxBitrateKbps: screenBitrateMbps * 1000 } : {})
   });
 }
 
@@ -4901,10 +4986,10 @@ function cssEscape(value) {
 // UI sounds (Kenney "Interface Sounds", CC0). Decoded once into AudioBuffers so
 // rapid toggles overlap cleanly instead of restarting an <audio> element.
 const UI_SOUND_FILES = {
-  'mic-on': '/sounds/mic-on.ogg', 'mic-off': '/sounds/mic-off.ogg',
-  'deafen-on': '/sounds/deafen-on.ogg', 'deafen-off': '/sounds/deafen-off.ogg',
-  join: '/sounds/join.ogg', leave: '/sounds/leave.ogg', message: '/sounds/message.ogg',
-  'stream-start': '/sounds/stream-start.ogg', 'stream-stop': '/sounds/stream-stop.ogg'
+  'mic-on': '/sounds/mic-on.wav', 'mic-off': '/sounds/mic-off.wav',
+  'deafen-on': '/sounds/deafen-on.wav', 'deafen-off': '/sounds/deafen-off.wav',
+  join: '/sounds/join.wav', leave: '/sounds/leave.wav', message: '/sounds/message.wav',
+  'stream-start': '/sounds/stream-start.wav', 'stream-stop': '/sounds/stream-stop.wav'
 };
 const UI_SOUND_GAIN = { 'mic-on': .42, 'mic-off': .42, 'deafen-on': .45, 'deafen-off': .45, join: .40, leave: .40, message: .30, 'stream-start': .36, 'stream-stop': .36 };
 let uiSoundContext = null;

@@ -2,6 +2,7 @@
 //! status object the Electron main process returned to the UI.
 
 use crate::net::local_ipv4_addresses;
+use crate::sfu::{Sfu, DEFAULT_SFU_PORT};
 use crate::signalling::{IceProvider, SignallingConfig, SignallingServer, UpdateDirProvider};
 use crate::turn::{EmbeddedTurn, TurnOptions};
 use serde_json::{json, Value};
@@ -22,6 +23,8 @@ pub struct HostOptions {
     pub turn_bind: Vec<Ipv4Addr>,
     pub update_dir: Option<UpdateDirProvider>,
     pub owner_takeover_password: Option<String>,
+    /// Screen-share SFU on one UDP port (0 = disabled).
+    pub sfu_port: u16,
 }
 
 impl Default for HostOptions {
@@ -37,6 +40,7 @@ impl Default for HostOptions {
             turn_bind: vec![],
             update_dir: None,
             owner_takeover_password: None,
+            sfu_port: DEFAULT_SFU_PORT,
         }
     }
 }
@@ -45,6 +49,7 @@ pub struct LocalHost {
     opts: HostOptions,
     turn: Arc<EmbeddedTurn>,
     server: Mutex<Option<Arc<SignallingServer>>>,
+    sfu: Mutex<Option<Arc<Sfu>>>,
     start_lock: tokio::sync::Mutex<()>,
 }
 
@@ -66,7 +71,7 @@ pub async fn probe_existing_host(port: u16) -> bool {
 impl LocalHost {
     pub fn new(opts: HostOptions) -> Arc<Self> {
         let turn = EmbeddedTurn::new(opts.turn.clone());
-        Arc::new(Self { opts, turn, server: Mutex::new(None), start_lock: tokio::sync::Mutex::new(()) })
+        Arc::new(Self { opts, turn, server: Mutex::new(None), sfu: Mutex::new(None), start_lock: tokio::sync::Mutex::new(()) })
     }
 
     pub fn managed_running(&self) -> bool {
@@ -96,6 +101,7 @@ impl LocalHost {
             "turnRelayMinPort": self.opts.turn.relay_min_port, "turnRelayMaxPort": self.opts.turn.relay_max_port,
             "turnAddresses": if managed_turn { ts.addresses.iter().map(|a| format!("{a}:{}", self.opts.turn.port)).collect::<Vec<_>>() } else { vec![] },
             "turnError": if managed && !managed_turn { ts.error } else { String::new() },
+            "sfu": self.sfu.lock().unwrap().as_ref().map(|s| s.port()),
             "implementation": "rust"
         })
     }
@@ -136,6 +142,18 @@ impl LocalHost {
         if let Some(p) = &self.opts.owner_takeover_password {
             cfg.owner_takeover_password = p.clone();
         }
+        if self.opts.sfu_port != 0 {
+            let nat: Vec<IpAddr> = self.opts.turn.external_ip.into_iter().collect();
+            match Sfu::new(self.opts.sfu_port, nat).await {
+                Ok(sfu) => {
+                    let (a, b) = sfu.port_range();
+                    tracing::info!("[PulseWire] screen-share SFU on UDP {a}-{b}");
+                    *self.sfu.lock().unwrap() = Some(sfu.clone());
+                    cfg.sfu = Some(sfu);
+                }
+                Err(e) => tracing::warn!("[PulseWire] SFU unavailable, streams stay peer-to-peer: {e}"),
+            }
+        }
         let server = SignallingServer::new(cfg);
         match server.start().await {
             Ok(addr) => {
@@ -160,6 +178,10 @@ impl LocalHost {
         let server = self.server.lock().unwrap().take();
         if let Some(s) = server {
             s.stop();
+        }
+        let sfu = self.sfu.lock().unwrap().take();
+        if let Some(sfu) = sfu {
+            sfu.shutdown().await;
         }
         self.turn.stop().await;
     }

@@ -9,6 +9,7 @@
 pub mod game;
 pub mod host;
 pub mod net;
+pub mod sfu;
 pub mod signalling;
 pub mod turn;
 pub mod util;

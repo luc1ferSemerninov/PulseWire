@@ -87,7 +87,7 @@ impl EmbeddedTurn {
 
     async fn start_one(&self, bind: Ipv4Addr, username: &str, credential: &str) -> anyhow::Result<Instance> {
         let advertised = self.opts.external_ip.unwrap_or(IpAddr::V4(bind));
-        let conn = Arc::new(UdpSocket::bind(SocketAddr::new(IpAddr::V4(bind), self.opts.port)).await?);
+        let conn = Arc::new(crate::net::media_udp_socket(SocketAddr::new(IpAddr::V4(bind), self.opts.port))?);
         let mut keys = HashMap::new();
         keys.insert(username.to_string(), generate_auth_key(username, &self.opts.realm, credential));
         let server = Server::new(ServerConfig {

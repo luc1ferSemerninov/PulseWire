@@ -44,6 +44,9 @@ struct Args {
     /// Password for the OWNER takeover command.
     #[arg(long, env = "PULSEWIRE_OWNER_TAKEOVER_PASSWORD")]
     owner_password: Option<String>,
+    /// First UDP port of the screen-share SFU range (100 ports; streamer -> host -> viewers). 0 disables it.
+    #[arg(long, default_value_t = pulsewire_core::sfu::DEFAULT_SFU_PORT)]
+    sfu_port: u16,
 }
 
 #[tokio::main]
@@ -64,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
         turn_bind: args.turn_bind,
         update_dir: update_dir.map(|d| Arc::new(move || Some(d.clone())) as _),
         owner_takeover_password: args.owner_password,
+        sfu_port: args.sfu_port,
     };
     let host = LocalHost::new(opts);
     let status = host.start().await.map_err(anyhow::Error::msg)?;

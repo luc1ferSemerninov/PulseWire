@@ -9,6 +9,7 @@ PulseWire 3.x is written in Rust and uses the following major open-source compon
 - **serde / serde_json**, **reqwest**, **zip**, **scrypt**, **sha1 / sha2** (MIT / Apache-2.0).
 
 - **RNNoise** (BSD-3-Clause, Xiph.Org / Jean-Marc Valin) via **@shiguredo/rnnoise-wasm** (Apache-2.0) and **@sapphi-red/web-noise-suppressor** 0.3.5 (MIT) — neural microphone noise suppression, `public/vendor/rnnoise/`.
-- **Kenney "Interface Sounds"** (CC0 1.0, www.kenney.nl) — UI sounds in `public/sounds/` (except `nastina-meow-*`).
+- **webrtc-rs `webrtc`** 0.13 (MIT / Apache-2.0) — the screen-share SFU inside the host.
+- UI sounds in `public/sounds/` (except `nastina-meow-*`) are synthesized by `scripts/gen-sounds.mjs` (part of PulseWire).
 
 Full dependency list: `cargo tree` or `Cargo.lock`.
