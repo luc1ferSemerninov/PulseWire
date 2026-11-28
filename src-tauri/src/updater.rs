@@ -1,5 +1,10 @@
-//! Host-distributed updates.
+//! Updates.
 //!
+//! Primary source: GitHub Releases of `GITHUB_REPO`. The latest release must
+//! carry a `PulseWire.exe` asset (or `client-update.zip`); its version is the
+//! tag (`v3.0.1` -> `3.0.1`) and its SHA-256 comes from the asset `digest`.
+//!
+//! Fallback (offline / LAN without internet):
 //! A host serves `update/manifest.json` (`{version, path, sha256, size}`) and
 //! `update/client-update.zip` containing a new `PulseWire.exe`. The client
 //! downloads, verifies SHA-256/size, swaps its own executable (Windows allows
@@ -19,7 +24,83 @@ use std::time::Duration;
 pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
+pub const GITHUB_REPO: &str = "luc1ferSemerninov/PulseWire";
 
+/// Latest GitHub release as a manifest: `{version, path(abs url), sha256, size, source, notes, releaseUrl}`.
+pub async fn fetch_github_manifest() -> anyhow::Result<Value> {
+    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    let res = http()
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await?;
+    if res.status().as_u16() == 404 {
+        anyhow::bail!("на GitHub ещё нет релизов");
+    }
+    if !res.status().is_success() {
+        anyhow::bail!("GitHub ответил HTTP {}", res.status().as_u16());
+    }
+    let rel: Value = res.json().await?;
+    let tag = rel["tag_name"].as_str().unwrap_or("").trim().to_string();
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    if version.is_empty() {
+        anyhow::bail!("у релиза GitHub нет тега версии");
+    }
+    let assets = rel["assets"].as_array().cloned().unwrap_or_default();
+    let pick = |name: &str| assets.iter().find(|a| a["name"].as_str().map(|n| n.eq_ignore_ascii_case(name)).unwrap_or(false)).cloned();
+    let asset = pick("PulseWire.exe").or_else(|| pick("client-update.zip")).ok_or_else(|| anyhow::anyhow!("в релизе {tag} нет файла PulseWire.exe"))?;
+    let sha = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).unwrap_or("").to_string();
+    Ok(json!({
+        "version": version,
+        "path": asset["browser_download_url"].as_str().unwrap_or(""),
+        "sha256": sha,
+        "size": asset["size"].as_u64().unwrap_or(0),
+        "source": "github",
+        "notes": rel["body"].as_str().unwrap_or(""),
+        "releaseUrl": rel["html_url"].as_str().unwrap_or(""),
+    }))
+}
+
+fn absolute_path(manifest: &mut Value, base_url: &str) {
+    let path = manifest.get("path").and_then(Value::as_str).unwrap_or("/update/client-update.zip").to_string();
+    let url = if path.starts_with("http://") || path.starts_with("https://") { path } else { format!("{base_url}{}{path}", if path.starts_with('/') { "" } else { "/" }) };
+    manifest["path"] = url.into();
+}
+
+/// GitHub first, then the given host's `update/manifest.json`. `path` is always absolute.
+pub async fn find_manifest(server_raw: &str) -> Result<(Value, String), String> {
+    let gh_err = match fetch_github_manifest().await {
+        Ok(m) => return Ok((m, "GitHub".into())),
+        Err(e) => e.to_string(),
+    };
+    let Some(server) = resolve_server(server_raw) else { return Err(format!("GitHub: {gh_err}")) };
+    match fetch_manifest(&server).await {
+        Ok(mut m) => {
+            absolute_path(&mut m, &server.base_url);
+            Ok((m, server.endpoint))
+        }
+        Err(e) => Err(format!("GitHub: {gh_err}; хост {}: {e}", server.endpoint)),
+    }
+}
+
+fn is_exe_url(url: &str) -> bool {
+    reqwest::Url::parse(url).map(|u| u.path().to_ascii_lowercase().ends_with(".exe")).unwrap_or(false)
+}
+
+fn stage_exe(downloaded: &Path, dest: &Path) -> anyhow::Result<PathBuf> {
+    let bytes = std::fs::read(downloaded)?;
+    if bytes.len() < 64 * 1024 || &bytes[..2] != b"MZ" {
+        anyhow::bail!("Скачанный PulseWire.exe повреждён");
+    }
+    std::fs::create_dir_all(dest)?;
+    let out = dest.join("PulseWire.exe");
+    std::fs::write(&out, bytes)?;
+    Ok(out)
+}
+
+#[allow(dead_code)]
 pub struct UpdateServer {
     pub host: String,
     pub port: u16,
@@ -70,9 +151,11 @@ pub async fn fetch_manifest(server: &UpdateServer) -> anyhow::Result<Value> {
 }
 
 pub async fn check(raw: &str) -> Result<Value, String> {
-    let server = resolve_server(raw).ok_or("Некорректный адрес хоста")?;
-    let manifest = fetch_manifest(&server).await.map_err(|e| e.to_string())?;
-    Ok(json!({"manifest": manifest, "host": server.host, "port": server.port, "endpoint": server.endpoint, "baseUrl": server.base_url}))
+    let (manifest, source) = find_manifest(raw).await?;
+    let base = reqwest::Url::parse(manifest["path"].as_str().unwrap_or("")).ok();
+    let host = base.as_ref().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+    let port = base.as_ref().and_then(|u| u.port_or_known_default()).unwrap_or(443);
+    Ok(json!({"manifest": manifest, "host": host, "port": port, "endpoint": source, "baseUrl": base.map(|u| u.origin().ascii_serialization()).unwrap_or_default()}))
 }
 
 pub fn data_root() -> PathBuf {
@@ -130,14 +213,18 @@ async fn download(url: &str, version: &str, sha256: &str, size: u64, emit: &Emit
     let root = data_root().join("updates");
     tokio::fs::create_dir_all(&root).await?;
     let safe: String = version.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
-    let zip_path = root.join(format!("client-{safe}.zip"));
+    let ext = if is_exe_url(url) { "exe" } else { "zip" };
+    let zip_path = root.join(format!("client-{safe}.{ext}"));
+    let github = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.ends_with("github.com"))).unwrap_or(false);
     let mut last_err = anyhow::anyhow!("Не удалось скачать обновление после трёх попыток");
     for attempt in 1..=3u32 {
         progress(emit, "download", &if attempt == 1 { "Скачиваю обновление…".to_string() } else { format!("Повтор скачивания {attempt}/3…") }, Some(0.0));
         let run = async {
             let mut req_url = reqwest::Url::parse(url)?;
-            req_url.query_pairs_mut().append_pair("_pwv", version).append_pair("_pwn", &format!("{}-{attempt}", pulsewire_core::util::now_ms()));
-            let res = http().get(req_url).header("Cache-Control", "no-cache").timeout(Duration::from_secs(120)).send().await?;
+            if !github {
+                req_url.query_pairs_mut().append_pair("_pwv", version).append_pair("_pwn", &format!("{}-{attempt}", pulsewire_core::util::now_ms()));
+            }
+            let res = http().get(req_url).header("Cache-Control", "no-cache").timeout(Duration::from_secs(300)).send().await?;
             if !res.status().is_success() {
                 anyhow::bail!("Сервер обновлений ответил HTTP {}", res.status().as_u16());
             }
@@ -209,10 +296,16 @@ pub async fn install(payload: &Value, emit: Emit) -> Result<Value, String> {
         e
     };
     let zip_path = download(&url, &version, &sha, size, &emit).await.map_err(|e| fail(e.to_string(), &emit))?;
-    progress(&emit, "extract", "Распаковываю обновление во временную папку…", None);
     let stage = data_root().join("updates").join(format!("stage-{}", version.replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "_")));
-    let staged = tokio::task::spawn_blocking(move || extract_exe(&zip_path, &stage)).await.map_err(|e| e.to_string())?.map_err(|e| fail(e.to_string(), &emit))?;
-    progress(&emit, "ready", &format!("Версия {version} скачана, проверена и распакована."), Some(100.0));
+    let raw_exe = is_exe_url(&url);
+    if !raw_exe {
+        progress(&emit, "extract", "Распаковываю обновление во временную папку…", None);
+    }
+    let staged = tokio::task::spawn_blocking(move || if raw_exe { stage_exe(&zip_path, &stage) } else { extract_exe(&zip_path, &stage) })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| fail(e.to_string(), &emit))?;
+    progress(&emit, "ready", &format!("Версия {version} скачана и проверена."), Some(100.0));
 
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
     let old = current.with_extension("exe.old");
@@ -231,34 +324,32 @@ pub async fn install(payload: &Value, emit: Emit) -> Result<Value, String> {
     Ok(json!({"ok": true, "restarting": true, "version": version, "installDir": current.parent().map(|p| p.display().to_string())}))
 }
 
-/// Background auto-update against the last used server.
-pub async fn auto_update(server_raw: String, current_version: &str, emit: Emit, set_state: impl Fn(Value)) -> bool {
+/// Background check: GitHub Releases first, then the last used host.
+/// With `install_now == false` it only announces `phase: "available"`.
+pub async fn auto_update(server_raw: String, current_version: &str, install_now: bool, emit: Emit, set_state: impl Fn(Value)) -> bool {
     if cfg!(debug_assertions) {
         set_state(json!({"phase": "skipped", "message": "Автообновление отключено в dev-режиме."}));
         return false;
     }
-    let Some(server) = resolve_server(&server_raw) else {
-        set_state(json!({"phase": "idle", "server": "", "latestVersion": "", "message": "Нет последнего сервера для проверки обновлений.", "error": ""}));
-        return false;
-    };
-    set_state(json!({"phase": "checking", "server": server.endpoint, "latestVersion": "", "message": format!("Проверяю обновление на {}…", server.endpoint), "error": ""}));
-    let manifest = match fetch_manifest(&server).await {
-        Ok(m) => m,
-        Err(e) => {
-            let msg = e.to_string();
+    set_state(json!({"phase": "checking", "server": "GitHub", "latestVersion": "", "message": "Проверяю обновления…", "error": ""}));
+    let (manifest, source) = match find_manifest(&server_raw).await {
+        Ok(v) => v,
+        Err(msg) => {
             set_state(json!({"phase": "error", "message": format!("Автообновление: {msg}"), "error": msg}));
             return false;
         }
     };
     let latest = manifest["version"].as_str().unwrap_or("").trim().to_string();
     if compare_versions(&latest, current_version) != Ordering::Greater {
-        set_state(json!({"phase": "current", "latestVersion": latest, "message": format!("Версия {current_version} актуальна."), "error": ""}));
+        set_state(json!({"phase": "current", "server": source, "latestVersion": latest, "message": format!("Версия {current_version} актуальна."), "error": ""}));
         return false;
     }
-    let path = manifest.get("path").and_then(Value::as_str).unwrap_or("/update/client-update.zip");
-    let url = if path.starts_with("http://") || path.starts_with("https://") { path.to_string() } else { format!("{}{}{}", server.base_url, if path.starts_with('/') { "" } else { "/" }, path) };
-    set_state(json!({"phase": "installing", "latestVersion": latest, "message": format!("Найдена {latest}. Скачиваю и устанавливаю автоматически…"), "error": ""}));
-    let payload = json!({"url": url, "version": latest, "sha256": manifest.get("sha256").and_then(Value::as_str).unwrap_or(""), "size": manifest.get("size").and_then(Value::as_u64).unwrap_or(0)});
+    if !install_now {
+        set_state(json!({"phase": "available", "server": source, "latestVersion": latest, "manifest": manifest, "message": format!("Доступна версия {latest}. Нажми «Обновить и перезапустить»."), "error": ""}));
+        return false;
+    }
+    set_state(json!({"phase": "installing", "server": source, "latestVersion": latest, "message": format!("Найдена {latest}. Скачиваю и устанавливаю автоматически…"), "error": ""}));
+    let payload = json!({"url": manifest["path"], "version": latest, "sha256": manifest.get("sha256").and_then(Value::as_str).unwrap_or(""), "size": manifest.get("size").and_then(Value::as_u64).unwrap_or(0)});
     match install(&payload, emit).await {
         Ok(_) => {
             set_state(json!({"phase": "restarting", "message": format!("PulseWire {latest} установлен. Перезапускаю…"), "error": ""}));
@@ -283,5 +374,18 @@ mod tests {
         assert_eq!(s.base_url, "http://example.com:9000");
         assert_eq!(s.endpoint, "example.com:9000");
         assert!(resolve_server("").is_none());
+    }
+}
+
+#[cfg(test)]
+mod github_tests {
+    /// Network test: `cargo test -p pulsewire -- --ignored github_latest --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn github_latest() {
+        let m = super::fetch_github_manifest().await.expect("github manifest");
+        println!("{m:#}");
+        assert!(m["path"].as_str().unwrap().starts_with("https://"));
+        assert_eq!(m["sha256"].as_str().unwrap().len(), 64);
     }
 }

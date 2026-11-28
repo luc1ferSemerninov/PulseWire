@@ -217,6 +217,7 @@ let ownStreamPreviewEnabled = localStorage.getItem('p2p-own-stream-preview') ===
 let windowBackgrounded = false;
 let settingsActiveTab = localStorage.getItem('p2p-settings-tab') || 'appearance';
 let pendingUpdateManifest = null;
+let announcedUpdateVersion = '';
 let autoUpdateInFlight = false;
 let autoUpdateAttemptedVersion = '';
 let selectedMicDeviceId = localStorage.getItem('p2p-mic-device-id') || '';
@@ -428,6 +429,15 @@ async function init() {
     if (message && els.updateStatus) els.updateStatus.textContent = message;
     const latest = String(state?.latestVersion || '').trim();
     if (latest && els.updateLatestVersion) els.updateLatestVersion.textContent = latest;
+    if (state?.server && els.updateServerLabel) els.updateServerLabel.textContent = String(state.server);
+    if (state?.phase === 'available' && state?.manifest) {
+      pendingUpdateManifest = { ...state.manifest };
+      if (els.installUpdateButton) els.installUpdateButton.disabled = false;
+      if (announcedUpdateVersion !== latest) {
+        announcedUpdateVersion = latest;
+        toast(`Доступно обновление PulseWire ${latest} — Настройки → Обновления`);
+      }
+    }
   });
   window.desktopApi?.getAutoUpdateStatus?.().then(state => {
     const message = String(state?.message || '').trim();
@@ -976,15 +986,16 @@ function compareVersions(a, b) {
 }
 
 async function checkForUpdates(silent = false) {
-  // Probe the manifest every time: update files may be copied onto an already-running Host.
-  if (!connectedSignalHost) {
+  // Desktop: GitHub Releases first, the connected host's update/ folder as a fallback.
+  const hasDesktopCheck = Boolean(window.desktopApi?.checkUpdate);
+  if (!connectedSignalHost && !hasDesktopCheck) {
     if (els.updateStatus) els.updateStatus.textContent = 'Сначала подключись к хосту.';
     if (!silent) toast('Нет подключённого хоста', 'error');
     return null;
   }
-  const parsed = parseServerEndpoint(connectedSignalHost);
-  if (!parsed) return null;
-  if (els.updateServerLabel) els.updateServerLabel.textContent = parsed.endpoint;
+  const parsed = parseServerEndpoint(connectedSignalHost) || { endpoint:'', host:'', port:0, baseUrl:'' };
+  if (!hasDesktopCheck && !parsed.endpoint) return null;
+  if (els.updateServerLabel) els.updateServerLabel.textContent = hasDesktopCheck ? 'GitHub' : parsed.endpoint;
   if (els.updateStatus) els.updateStatus.textContent = 'Проверяю обновления…';
   try {
     let manifest = null;
@@ -993,6 +1004,7 @@ async function checkForUpdates(silent = false) {
       const result = await window.desktopApi.checkUpdate(parsed.endpoint);
       manifest = result?.manifest || null;
       updateHost = { host:result?.host || parsed.host, port:Number(result?.port || parsed.port), baseUrl:result?.baseUrl || parsed.baseUrl };
+      if (result?.endpoint && els.updateServerLabel) els.updateServerLabel.textContent = String(result.endpoint);
     } else {
       // Browser fallback is kept for non-Electron/dev UI, but packaged clients use main-process networking.
       const response = await fetch(`${parsed.baseUrl}/update/manifest.json?_pwn=${Date.now()}`, { cache:'no-store', headers:{ 'Cache-Control':'no-cache' } });
@@ -1001,7 +1013,7 @@ async function checkForUpdates(silent = false) {
     }
     const current = desktopInfo?.version || '0.0.0';
     const latest = String(manifest?.version || '');
-    if (!latest) throw new Error('Хост не отдал версию');
+    if (!latest) throw new Error('Источник обновлений не отдал версию');
     pendingUpdateManifest = { ...manifest, host:updateHost.host, port:updateHost.port, baseUrl:updateHost.baseUrl };
     if (els.updateLatestVersion) els.updateLatestVersion.textContent = latest;
     const newer = compareVersions(latest, current) > 0;
@@ -1013,8 +1025,8 @@ async function checkForUpdates(silent = false) {
     pendingUpdateManifest = null;
     if (els.installUpdateButton) els.installUpdateButton.disabled = true;
     if (els.updateLatestVersion) els.updateLatestVersion.textContent = '—';
-    if (els.updateStatus) els.updateStatus.textContent = `На хосте нет пакета обновления: ${error.message}`;
-    if (!silent) toast('Хост не раздаёт обновление', 'muted');
+    if (els.updateStatus) els.updateStatus.textContent = `Не удалось проверить обновления: ${error.message}`;
+    if (!silent) toast('Обновление не найдено', 'muted');
     return null;
   }
 }

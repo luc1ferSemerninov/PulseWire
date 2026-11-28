@@ -116,7 +116,7 @@ fn register_shortcuts(shared: &Arc<Shared>, shortcuts: &Value) -> Value {
     json!({"ok": all, "registered": registered})
 }
 
-fn schedule_auto_update(shared: &Arc<Shared>, explicit: String, delay: Duration) {
+fn schedule_auto_update(shared: &Arc<Shared>, explicit: String, delay: Duration, install_now: bool) {
     let me = shared.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(delay).await;
@@ -126,7 +126,7 @@ fn schedule_auto_update(shared: &Arc<Shared>, explicit: String, delay: Duration)
         let server = if explicit.trim().is_empty() { me.settings.read().await.get("lastServer").and_then(Value::as_str).unwrap_or("").to_string() } else { explicit };
         let _guard = me.install_lock.lock().await;
         let st = me.clone();
-        let restarting = updater::auto_update(server, VERSION, me.emitter(), move |p| {
+        let restarting = updater::auto_update(server, VERSION, install_now, me.emitter(), move |p| {
             st.set_auto_state(p);
         })
         .await;
@@ -264,7 +264,7 @@ pub async fn dispatch(shared: Arc<Shared>, command: &str, arg: Value) -> Result<
             if !explicit.is_empty() {
                 let _ = shared.settings.write(&json!({"lastServer": explicit})).await;
             }
-            schedule_auto_update(&shared, explicit, Duration::from_millis(100));
+            schedule_auto_update(&shared, explicit, Duration::from_millis(100), true);
             let mut st = shared.auto_state.lock().unwrap().clone();
             st["scheduled"] = true.into();
             Ok(st)
@@ -362,7 +362,16 @@ fn main() {
                 WindowEvent::Focused(true) => me.emit("window:visibility-changed", json!(false)),
                 _ => {}
             });
-            schedule_auto_update(&shared, String::new(), Duration::from_millis(900));
+            // On start: install silently. While running: re-check GitHub every 20 min and
+            // only announce new versions (never restart in the middle of a call).
+            schedule_auto_update(&shared, String::new(), Duration::from_millis(900), true);
+            let periodic = shared.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(20 * 60)).await;
+                    schedule_auto_update(&periodic, String::new(), Duration::ZERO, false);
+                }
+            });
             tracing::info!("[PulseWire] {VERSION} (Rust/Tauri) ready at {origin}");
             #[cfg(debug_assertions)]
             tracing::debug!("[PulseWire] dev bridge token: {token}");
