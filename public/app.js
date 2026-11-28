@@ -257,7 +257,7 @@ const els = Object.fromEntries([
   'shareSystemAudioToggle', 'screenResolutionSelect', 'screenFpsSelect', 'screenBitrateSlider', 'screenBitrateValue',
   'streamSettingsModal', 'liveScreenResolutionSelect', 'liveScreenFpsSelect', 'liveScreenBitrateSlider', 'liveScreenBitrateValue',
   'actualScreenQuality', 'applyLiveStreamSettingsButton', 'liveChangeScreenSourceButton', 'liveShareSystemAudioToggle', 'liveScreenAudioHint',
-  'settingsScreenResolutionSelect', 'settingsScreenFpsSelect', 'settingsScreenBitrateSlider', 'settingsScreenBitrateValue', 'ownStreamPreviewToggle', 'streamBufferSlider', 'streamBufferValue',
+  'settingsScreenResolutionSelect', 'settingsScreenFpsSelect', 'settingsScreenBitrateSlider', 'settingsScreenBitrateValue', 'ownStreamPreviewToggle', 'streamBufferSlider', 'streamBufferValue', 'settingsScreenPrioritySelect', 'liveScreenPrioritySelect',
   'updateCurrentVersion', 'updateLatestVersion', 'updateServerLabel', 'updateStatus', 'checkUpdateButton', 'installUpdateButton',
   'micTestButton', 'micTestState', 'speakerTestButton', 'speakerTestState', 'ownerTakeoverModal', 'ownerTakeoverPasswordInput', 'confirmOwnerTakeoverButton', 'gameModal', 'gameModalTitle', 'gameModalSubtitle', 'gameRestartButton', 'gameStopButton', 'gameStage', 'bootSplash', 'bootSplashText', 'bootSplashProgress'
 ].map(id => [id, document.getElementById(id)]));
@@ -367,6 +367,8 @@ let screenResolution = normalizeScreenResolution(localStorage.getItem('p2p-scree
 let screenFps = clampNumber(localStorage.getItem('p2p-screen-fps'), 60, 30, 120);
 let screenBitrateMbps = clampNumber(localStorage.getItem('p2p-screen-bitrate'), 12, 2, 40);
 // Viewer-side playout buffer for incoming streams (ms). Trades latency for smoothness.
+// What the encoder keeps when the network is short: 'fps' (games, default) or 'resolution' (text).
+let screenPriority = localStorage.getItem('p2p-screen-priority') === 'resolution' ? 'resolution' : 'fps';
 let streamBufferMs = clampNumber(localStorage.getItem('p2p-stream-buffer-ms'), 150, 0, 500);
 let focusedScreenPeerId = null;
 let fullscreenScreenPeerId = null;
@@ -590,6 +592,8 @@ function bindUi() {
   els.settingsScreenResolutionSelect?.addEventListener('change', persistSettingsStreamDefaults);
   els.settingsScreenFpsSelect?.addEventListener('change', persistSettingsStreamDefaults);
   els.settingsScreenBitrateSlider?.addEventListener('input', persistSettingsStreamDefaults);
+  els.settingsScreenPrioritySelect?.addEventListener('change', () => setScreenPriority(els.settingsScreenPrioritySelect.value));
+  els.liveScreenPrioritySelect?.addEventListener('change', () => setScreenPriority(els.liveScreenPrioritySelect.value));
   els.streamBufferSlider?.addEventListener('input', () => {
     streamBufferMs = clampNumber(els.streamBufferSlider.value, 150, 0, 500);
     if (els.streamBufferValue) els.streamBufferValue.textContent = streamBufferLabel();
@@ -829,6 +833,7 @@ async function hydratePersistentSettings() {
   if (typeof durable.outputDeviceId === 'string') outputDeviceId = durable.outputDeviceId;
   if (durable.screenResolution) screenResolution = normalizeScreenResolution(durable.screenResolution);
   if (Number.isFinite(Number(durable.screenFps))) screenFps = clampNumber(durable.screenFps, 60, 30, 120);
+  if (durable.screenPriority === 'fps' || durable.screenPriority === 'resolution') screenPriority = durable.screenPriority;
   if (Number.isFinite(Number(durable.streamBufferMs))) streamBufferMs = clampNumber(durable.streamBufferMs, 150, 0, 500);
   if (Number.isFinite(Number(durable.screenBitrateMbps))) screenBitrateMbps = clampNumber(durable.screenBitrateMbps, 12, 2, 40);
   if (screenBitrateMbps === 8 && localStorage.getItem('p2p-screen-bitrate-v32') !== '1') { screenBitrateMbps = 12; localStorage.setItem('p2p-screen-bitrate-v32', '1'); localStorage.setItem('p2p-screen-bitrate', '12'); queuePersistClientSettings({ screenBitrateMbps: 12 }); }
@@ -953,6 +958,7 @@ function syncSettingsHubControls() {
   if (els.settingsScreenBitrateSlider) els.settingsScreenBitrateSlider.value = String(screenBitrateMbps);
   if (els.settingsScreenBitrateValue) els.settingsScreenBitrateValue.textContent = `${screenBitrateMbps} Мбит/с`;
   if (els.streamBufferSlider) els.streamBufferSlider.value = String(streamBufferMs);
+  if (els.settingsScreenPrioritySelect) els.settingsScreenPrioritySelect.value = screenPriority;
   if (els.streamBufferValue) els.streamBufferValue.textContent = streamBufferLabel();
   if (els.updateCurrentVersion) els.updateCurrentVersion.textContent = desktopInfo?.version || '—';
   if (els.updateServerLabel) els.updateServerLabel.textContent = connectedSignalHost || 'не подключён';
@@ -3040,9 +3046,25 @@ function buildScreenVideoConstraints(resolution = screenResolution, fps = screen
 }
 
 function screenContentHint() {
-  // 60 FPS desktop text should remain sharp. Only the explicitly high-FPS modes
-  // prefer motion over detail.
-  return screenFps > 60 ? 'motion' : 'detail';
+  // 'motion' lets the encoder spend bits on smooth movement (games, video);
+  // 'detail' keeps text razor-sharp at the cost of frames.
+  return screenPriority === 'resolution' ? 'detail' : 'motion';
+}
+
+function screenDegradationPreference() {
+  // Measured on real hardware: capture and the GPU H.264 encoder easily do 2K60,
+  // so dropped frames come from the network budget. Under a short budget the
+  // encoder must give up either resolution or frames - the user picks which.
+  return screenPriority === 'resolution' ? 'maintain-resolution' : 'maintain-framerate';
+}
+
+async function setScreenPriority(value) {
+  screenPriority = value === 'resolution' ? 'resolution' : 'fps';
+  localStorage.setItem('p2p-screen-priority', screenPriority);
+  queuePersistClientSettings({ screenPriority });
+  if (els.settingsScreenPrioritySelect) els.settingsScreenPrioritySelect.value = screenPriority;
+  if (els.liveScreenPrioritySelect) els.liveScreenPrioritySelect.value = screenPriority;
+  if (screenStream) await applyScreenCaptureQuality();
 }
 
 function preferHardwareScreenCodecs(transceiver) {
@@ -3113,10 +3135,7 @@ async function tuneScreenSender(sender) {
       // The old value was maintain-framerate, which explicitly allows WebRTC to
       // slash the resolution under congestion. That is the "quality jumps" the UI
       // was showing. Keep resolution stable and drop frames first instead.
-      // Keep the chosen resolution AND frame rate: with the host SFU the uplink is
-      // a single stream, so the encoder should spend bits, not shrink the picture.
-      // ('balanced' started streams at 720p/40 and was slow to climb back.)
-      params.degradationPreference = 'maintain-framerate-and-resolution';
+      params.degradationPreference = screenDegradationPreference();
       if ('priority' in params.encodings[0]) params.encodings[0].priority = 'medium';
       if ('networkPriority' in params.encodings[0]) params.encodings[0].networkPriority = 'medium';
     } else if (sender.track.kind === 'audio') {
@@ -3128,8 +3147,8 @@ async function tuneScreenSender(sender) {
     try {
       await sender.setParameters(params);
     } catch (error) {
-      if (params.degradationPreference !== 'maintain-framerate-and-resolution') throw error;
-      params.degradationPreference = 'maintain-resolution';
+      if (params.degradationPreference === 'balanced') throw error;
+      params.degradationPreference = 'balanced';
       await sender.setParameters(params);
     }
   } catch (error) {
@@ -3212,6 +3231,7 @@ function updateLiveScreenAudioHint() {
 
 function openLiveStreamSettings() {
   if (!screenStream) return toast('Сначала запусти трансляцию', 'muted');
+  if (els.liveScreenPrioritySelect) els.liveScreenPrioritySelect.value = screenPriority;
   syncScreenQualityControls(true);
   if (els.liveShareSystemAudioToggle) els.liveShareSystemAudioToggle.checked = screenStream.getAudioTracks().length > 0;
   updateLiveScreenAudioHint();
