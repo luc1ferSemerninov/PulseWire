@@ -96,7 +96,7 @@ pub fn sanitize(patch: &Value) -> Map<String, Value> {
             clean.insert(k.into(), take(t.trim(), n).into());
         }
     }
-    for (k, n) in [("micDeviceId", 512usize), ("micDeviceLabel", 256), ("audioMode", 32), ("outputDeviceId", 512), ("screenResolution", 32), ("screenPriority", 16)] {
+    for (k, n) in [("micDeviceId", 512usize), ("micDeviceLabel", 256), ("audioMode", 32), ("outputDeviceId", 512), ("screenResolution", 32), ("screenPriority", 16), ("screenCodec", 16)] {
         if let Some(t) = str_of(k) {
             clean.insert(k.into(), take(t, n).into());
         }

@@ -193,6 +193,9 @@ input[type=range]:active::-webkit-slider-thumb { transform: scale(1.08); }
   *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
 }
 
+/* Stream viewers counter on the tile */
+.screen-viewers { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: rgba(0,0,0,.45); font-size: 12px; cursor: default; }
+
 /* Stream presets */
 .stream-presets { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 4px; }
 .stream-presets button { flex: 1 1 180px; }

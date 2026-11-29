@@ -199,6 +199,8 @@ struct Client {
     screen_sharing: bool,
     speaking: bool,
     server_muted: bool,
+    /// Streamers whose screen this client is watching right now (shown to everyone).
+    watching: Vec<String>,
 }
 
 struct Room {
@@ -395,7 +397,7 @@ impl Hub {
             "id": c.id, "name": c.display_name.clone().unwrap_or_else(|| "Безымянный пользователь".into()), "avatarId": c.avatar_id,
             "avatarData": if c.avatar_id == "custom" { c.avatar_data.clone() } else { String::new() }, "profileKey": c.profile_key,
             "connectedAt": c.connected_at, "muted": c.muted, "deafened": c.deafened, "screenSharing": c.screen_sharing, "speaking": c.speaking,
-            "serverMuted": c.server_muted, "role": room.map(|r| r.role_of(cid)).unwrap_or("member")
+            "serverMuted": c.server_muted, "watching": c.watching, "role": room.map(|r| r.role_of(cid)).unwrap_or("member")
         })
     }
     fn room_snapshot(&self, room_id: &str, limit: usize) -> Value {
@@ -607,6 +609,7 @@ impl SignallingServer {
             c.screen_sharing = false;
             c.speaking = false;
             c.server_muted = false;
+            c.watching.clear();
         }
         if !hub.rooms.contains_key(&room_id) {
             let mut room = Room::new(room_id.clone(), requested_name, false);
@@ -913,6 +916,13 @@ impl SignallingServer {
                     if let Some(b) = payload.get("speaking").and_then(Value::as_bool) {
                         c.speaking = b;
                     }
+                    if let Some(list) = payload.get("watching").and_then(Value::as_array) {
+                        let mut ids: Vec<String> = list.iter().filter_map(Value::as_str).map(|v| take_chars(v.trim(), 32)).filter(|v| !v.is_empty()).collect();
+                        ids.sort();
+                        ids.dedup();
+                        ids.truncate(12);
+                        c.watching = ids;
+                    }
                     if c.server_muted {
                         c.speaking = false;
                     }
@@ -1031,7 +1041,7 @@ impl SignallingServer {
         let mut hub = self.hub.lock().unwrap();
         hub.clients.insert(
             id.clone(),
-            Client { id: id.clone(), tx, room_id: None, display_name: None, avatar_id: "initials".into(), avatar_data: String::new(), profile_key: String::new(), connected_at: now_ms(), muted: false, deafened: false, screen_sharing: false, speaking: false, server_muted: false },
+            Client { id: id.clone(), tx, room_id: None, display_name: None, avatar_id: "initials".into(), avatar_data: String::new(), profile_key: String::new(), connected_at: now_ms(), muted: false, deafened: false, screen_sharing: false, speaking: false, server_muted: false, watching: vec![] },
         );
         hub.send(&id, "hello", json!({"id": id}));
         hub.send(&id, "rooms-updated", hub.public_rooms(self.room_limit));

@@ -257,7 +257,7 @@ const els = Object.fromEntries([
   'shareSystemAudioToggle', 'screenResolutionSelect', 'screenFpsSelect', 'screenBitrateSlider', 'screenBitrateValue',
   'streamSettingsModal', 'liveScreenResolutionSelect', 'liveScreenFpsSelect', 'liveScreenBitrateSlider', 'liveScreenBitrateValue',
   'actualScreenQuality', 'applyLiveStreamSettingsButton', 'liveChangeScreenSourceButton', 'liveShareSystemAudioToggle', 'liveScreenAudioHint',
-  'settingsScreenResolutionSelect', 'settingsScreenFpsSelect', 'settingsScreenBitrateSlider', 'settingsScreenBitrateValue', 'ownStreamPreviewToggle', 'streamBufferSlider', 'streamBufferValue', 'settingsScreenPrioritySelect', 'liveScreenPrioritySelect',
+  'settingsScreenResolutionSelect', 'settingsScreenFpsSelect', 'settingsScreenBitrateSlider', 'settingsScreenBitrateValue', 'ownStreamPreviewToggle', 'streamBufferSlider', 'streamBufferValue', 'settingsScreenPrioritySelect', 'liveScreenPrioritySelect', 'settingsScreenCodecSelect',
   'updateCurrentVersion', 'updateLatestVersion', 'updateServerLabel', 'updateStatus', 'checkUpdateButton', 'installUpdateButton',
   'micTestButton', 'micTestState', 'speakerTestButton', 'speakerTestState', 'ownerTakeoverModal', 'ownerTakeoverPasswordInput', 'confirmOwnerTakeoverButton', 'gameModal', 'gameModalTitle', 'gameModalSubtitle', 'gameRestartButton', 'gameStopButton', 'gameStage', 'bootSplash', 'bootSplashText', 'bootSplashProgress'
 ].map(id => [id, document.getElementById(id)]));
@@ -369,6 +369,10 @@ let screenBitrateMbps = clampNumber(localStorage.getItem('p2p-screen-bitrate'), 
 // Viewer-side playout buffer for incoming streams (ms). Trades latency for smoothness.
 // What the encoder keeps when the network is short: 'fps' (games, default) or 'resolution' (text).
 let screenPriority = localStorage.getItem('p2p-screen-priority') === 'resolution' ? 'resolution' : 'fps';
+// 'h264' = GPU encoder (default); 'av1' = ~30-40 % less traffic, CPU encoder (libaom).
+let screenCodec = localStorage.getItem('p2p-screen-codec') === 'av1' ? 'av1' : 'h264';
+let sfuViewerCount = null; // viewers reported by the host for my current stream
+let lastWatchingKey = '';
 let streamBufferMs = clampNumber(localStorage.getItem('p2p-stream-buffer-ms'), 150, 0, 500);
 let focusedScreenPeerId = null;
 let fullscreenScreenPeerId = null;
@@ -593,6 +597,12 @@ function bindUi() {
   els.settingsScreenFpsSelect?.addEventListener('change', persistSettingsStreamDefaults);
   els.settingsScreenBitrateSlider?.addEventListener('input', persistSettingsStreamDefaults);
   els.settingsScreenPrioritySelect?.addEventListener('change', () => setScreenPriority(els.settingsScreenPrioritySelect.value));
+  els.settingsScreenCodecSelect?.addEventListener('change', () => {
+    screenCodec = els.settingsScreenCodecSelect.value === 'av1' ? 'av1' : 'h264';
+    localStorage.setItem('p2p-screen-codec', screenCodec);
+    queuePersistClientSettings({ screenCodec });
+    toast(screenCodec === 'av1' ? 'Сильное сжатие (AV1) включится со следующего запуска трансляции' : 'Обычное сжатие (H.264) включится со следующего запуска трансляции', 'muted');
+  });
   els.liveScreenPrioritySelect?.addEventListener('change', () => setScreenPriority(els.liveScreenPrioritySelect.value));
   els.streamBufferSlider?.addEventListener('input', () => {
     streamBufferMs = clampNumber(els.streamBufferSlider.value, 150, 0, 500);
@@ -834,6 +844,7 @@ async function hydratePersistentSettings() {
   if (durable.screenResolution) screenResolution = normalizeScreenResolution(durable.screenResolution);
   if (Number.isFinite(Number(durable.screenFps))) screenFps = clampNumber(durable.screenFps, 60, 30, 60);
   if (durable.screenPriority === 'fps' || durable.screenPriority === 'resolution') screenPriority = durable.screenPriority;
+  if (durable.screenCodec === 'h264' || durable.screenCodec === 'av1') screenCodec = durable.screenCodec;
   if (Number.isFinite(Number(durable.streamBufferMs))) streamBufferMs = clampNumber(durable.streamBufferMs, 150, 0, 500);
   if (Number.isFinite(Number(durable.screenBitrateMbps))) screenBitrateMbps = clampNumber(durable.screenBitrateMbps, 12, 2, 40);
   if (screenBitrateMbps === 8 && localStorage.getItem('p2p-screen-bitrate-v32') !== '1') { screenBitrateMbps = 12; localStorage.setItem('p2p-screen-bitrate-v32', '1'); localStorage.setItem('p2p-screen-bitrate', '12'); queuePersistClientSettings({ screenBitrateMbps: 12 }); }
@@ -959,6 +970,7 @@ function syncSettingsHubControls() {
   if (els.settingsScreenBitrateValue) els.settingsScreenBitrateValue.textContent = `${screenBitrateMbps} Мбит/с`;
   if (els.streamBufferSlider) els.streamBufferSlider.value = String(streamBufferMs);
   if (els.settingsScreenPrioritySelect) els.settingsScreenPrioritySelect.value = screenPriority;
+  if (els.settingsScreenCodecSelect) els.settingsScreenCodecSelect.value = screenCodec;
   if (els.streamBufferValue) els.streamBufferValue.textContent = streamBufferLabel();
   if (els.updateCurrentVersion) els.updateCurrentVersion.textContent = desktopInfo?.version || '—';
   if (els.updateServerLabel) els.updateServerLabel.textContent = connectedSignalHost || 'не подключён';
@@ -3097,6 +3109,7 @@ function preferHardwareScreenCodecs(transceiver) {
     const support = codecs.filter(codec => !media.includes(codec));
     const rank = codec => {
       const mime = String(codec.mimeType || '').toLowerCase();
+      if (mime === 'video/av1' && screenCodec === 'av1') return -1;
       // H.265/H.264 use the Windows platform encoder when hardware support is
       // available. They are preferred for predictable bandwidth and much lower CPU
       // than throwing raw desktop frames at a software codec.
@@ -3308,6 +3321,7 @@ function preferSfuScreenCodecs(transceiver) {
     const rank = codec => {
       const mime = String(codec.mimeType || '').toLowerCase();
       const fmtp = String(codec.sdpFmtpLine || '');
+      if (mime === 'video/av1') return screenCodec === 'av1' ? -1 : 3;
       if (mime === 'video/h264') return h264ProfileRank(fmtp) / 10;
       if (mime === 'video/vp8') return 2;
       if (mime === 'video/vp9') return 4;
@@ -3319,6 +3333,25 @@ function preferSfuScreenCodecs(transceiver) {
   } catch (error) {
     console.warn('SFU codec preference failed', error);
   }
+}
+
+// Nobody watching -> stop encoding and sending video (audio is tiny and keeps
+// the connection warm). The host wakes us up before a new viewer subscribes, and
+// the encoder resumes with a keyframe, so the first picture arrives right away.
+async function applySfuVideoPause() {
+  const sender = outgoingScreens.get(SFU_PEER_ID)?.videoSender;
+  if (!sender) return;
+  const active = sfuViewerCount !== 0;
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings?.length) return;
+    if (params.encodings[0].active === active) return;
+    params.encodings[0].active = active;
+    await sender.setParameters(params);
+  } catch (error) {
+    console.warn('Pausing idle stream video failed', error);
+  }
+  renderRoom();
 }
 
 async function startSfuPublish() {
@@ -3447,6 +3480,14 @@ function ensureIncomingScreen(peerId, sessionId, { sfu = false } = {}) {
 
 async function handleScreenSignal(from, type, data) {
   const sessionId = String(data.sessionId || '');
+
+  if (from === SFU_PEER_ID && type === 'screen-viewers') {
+    if (sessionId === localScreenSessionId) {
+      sfuViewerCount = Math.max(0, Number(data.count) || 0);
+      await applySfuVideoPause();
+    }
+    return;
+  }
 
   if (from === SFU_PEER_ID && type === 'screen-stop') {
     if (sessionId === localScreenSessionId) fallbackFromSfu(String(data.sfuError || ''));
@@ -4129,6 +4170,33 @@ function stopLocalMic() {
   els.micLevelText.textContent = '0%';
 }
 
+// Streams I am actually watching right now (tile open and receiving).
+function currentlyWatching() {
+  return participants
+    .filter(p => p.id !== socket?.id && p.screenSharing && !ignoredScreenPeers.has(p.id) && getIncomingScreen(p.id))
+    .map(p => p.id)
+    .sort();
+}
+
+function syncWatchingPresence() {
+  const key = currentlyWatching().join(',');
+  if (key === lastWatchingKey) return;
+  lastWatchingKey = key;
+  emitPresence();
+}
+
+function streamViewers(streamerId) {
+  return participants.filter(p => p.id !== streamerId && Array.isArray(p.watching) && p.watching.includes(streamerId));
+}
+
+function streamViewersBadge(streamerId) {
+  const viewers = streamViewers(streamerId);
+  const names = viewers.map(p => p.name || 'Участник').join(', ');
+  const paused = streamerId === socket?.id && sfuViewerCount === 0;
+  const title = viewers.length ? `Смотрят: ${names}` : (paused ? 'Никто не смотрит — видео на паузе, трафик не тратится' : 'Пока никто не смотрит');
+  return `<span class="mini-badge screen-badge" title="${escapeHtml(title)}">SCREEN · 👁 ${viewers.length}</span>`;
+}
+
 function emitPresence(extra = {}) {
   if (!socket?.connected) return;
   socket.emit('presence-update', {
@@ -4136,6 +4204,7 @@ function emitPresence(extra = {}) {
     deafened,
     screenSharing: Boolean(screenStream),
     speaking,
+    watching: currentlyWatching(),
     ...extra
   });
 }
@@ -4694,7 +4763,7 @@ function renderVoiceGrid() {
           ${participant.muted ? '<span class="mini-badge">MIC OFF</span>' : ''}
           ${participant.serverMuted ? '<span class="mini-badge server-muted-badge">SERVER MUTE</span>' : ''}
           ${participant.role === 'owner' ? '<span class="mini-badge role-badge owner">OWNER</span>' : participant.role === 'admin' ? '<span class="mini-badge role-badge admin">ADMIN</span>' : ''}
-          ${participant.screenSharing ? '<span class="mini-badge screen-badge">SCREEN</span>' : ''}
+          ${participant.screenSharing ? streamViewersBadge(participant.id) : ''}
         </div>
       </article>`;
   }).join('');
@@ -4716,6 +4785,7 @@ function renderVoiceGrid() {
 }
 
 function renderScreenGrid() {
+  queueMicrotask(syncWatchingPresence);
   if (!currentRoom) {
     els.screenGrid.innerHTML = '';
     focusedScreenPeerId = null;
@@ -4780,6 +4850,15 @@ function renderScreenGrid() {
     tile.querySelectorAll('.local-stream-only').forEach(control => control.hidden = !isSelf);
     tile.querySelectorAll('.remote-stream-only').forEach(control => control.hidden = isSelf);
     tile.querySelector('.screen-label strong').textContent = participant.name;
+    const viewerList = streamViewers(participant.id);
+    let viewersEl = tile.querySelector('.screen-viewers');
+    if (!viewersEl) {
+      viewersEl = document.createElement('span');
+      viewersEl.className = 'screen-viewers';
+      tile.querySelector('.screen-label')?.appendChild(viewersEl);
+    }
+    viewersEl.textContent = `👁 ${viewerList.length}`;
+    viewersEl.title = viewerList.length ? `Смотрят: ${viewerList.map(p => p.name || 'Участник').join(', ')}` : 'Пока никто не смотрит';
     const quality = tile.querySelector('.screen-quality');
     const video = tile.querySelector('video');
     // The real numbers come from WebRTC stats (refreshStreamQualityLabels, every

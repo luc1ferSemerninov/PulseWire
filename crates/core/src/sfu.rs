@@ -316,6 +316,7 @@ impl Sfu {
         pc.set_local_description(answer).await?;
         let local = pc.local_description().await.ok_or_else(|| anyhow::anyhow!("no local description"))?;
         self.send(publisher, SFU_PEER_ID, "answer", json!({"channel": "screen", "sessionId": session_id, "description": {"type": "answer", "sdp": local.sdp}}));
+        self.notify_viewers(publisher, 0);
         Ok(())
     }
 
@@ -539,6 +540,7 @@ impl Sfu {
             }
         }
         self.close_subscription(publisher, viewer).await;
+        self.notify_viewers(publisher, 1);
 
         // The streamer's tracks may still be negotiating: wait briefly for video.
         let mut tracks: Vec<Arc<TrackLocalStaticRTP>> = vec![];
@@ -643,7 +645,20 @@ impl Sfu {
         if let Some(sub) = sub {
             close_detached(sub.pc.clone());
             tracing::debug!("SFU: {viewer} stopped watching {} ({} tracks)", sub.publisher, sub.track_count);
+            self.notify_viewers(publisher, 0);
         }
+    }
+
+    /// `screen-viewers` -> streamer: how many people watch. With 0 the client stops
+    /// encoding/sending video entirely (saves its upload and the host's ingress);
+    /// `pending` counts a viewer that is joining right now.
+    fn notify_viewers(&self, publisher: &str, pending: usize) {
+        let (sid, count) = {
+            let st = self.state.lock().unwrap();
+            let Some(p) = st.pubs.get(publisher) else { return };
+            (p.session_id.clone(), st.subs.keys().filter(|(pp, _)| pp == publisher).count() + pending)
+        };
+        self.send(publisher, SFU_PEER_ID, "screen-viewers", json!({"channel": "screen", "sessionId": sid, "count": count}));
     }
 
     pub async fn shutdown(&self) {
