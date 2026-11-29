@@ -1,4 +1,4 @@
-# Publishes a new PulseWire version to GitHub Releases.
+﻿# Publishes a new PulseWire version to GitHub Releases.
 # Every running client sees it (check on start + every 20 min) and updates itself.
 #
 #   1. bump `version` in Cargo.toml ([workspace.package]) and src-tauri/tauri.conf.json
@@ -59,7 +59,9 @@ if (-not $NoNotify) {
             $cfg = Get-Content $notifyFile -Raw -Encoding UTF8 | ConvertFrom-Json
             $url = "https://github.com/luc1ferSemerninov/PulseWire/releases/tag/$tag"
             $esc = { param($t) $t.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;') }
-            $text = "<b>PulseWire $version</b>`n`n$(& $esc $Notes)`n`n<a href=`"$url`">Скачать / подробнее</a>`nКлиенты обновятся сами при запуске или в течение 20 минут."
+            # Notes usually start with "PulseWire X.Y.Z" - the bold title already says that.
+            $notesBody = ($Notes -replace "^\s*PulseWire\s+$([regex]::Escape($version))\s*`r?`n?", "").Trim()
+            $text = "<b>PulseWire $version</b>`n`n$(& $esc $notesBody)`n`n<a href=`"$url`">Скачать / подробнее</a>`nКлиенты обновятся сами при запуске или в течение 20 минут."
             $payload = @{ chat_id = "$($cfg.telegramChatId)"; text = $text; parse_mode = "HTML"; disable_web_page_preview = $true } | ConvertTo-Json -Compress
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
             Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$($cfg.telegramBotToken)/sendMessage" -ContentType "application/json; charset=utf-8" -Body $bytes | Out-Null
