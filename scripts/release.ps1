@@ -8,7 +8,8 @@
 param(
     [string]$Notes = "",
     [switch]$SkipBuild,
-    [string]$Exe = ""
+    [string]$Exe = "",
+    [switch]$NoNotify
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -47,3 +48,26 @@ $body = "$Notes`n`nSHA-256 ``PulseWire.exe``: ``$sha``"
 & $gh release create $tag $exe --title "PulseWire $version" --notes $body --latest
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 Write-Host "Published $tag - clients will pick it up automatically."
+
+# Telegram announcement. The bot token lives OUTSIDE the repo (the repo is public):
+#   %APPDATA%\PulseWire\release-notify.json  ->  { "telegramBotToken": "...", "telegramChatId": "..." }
+# Skip with -NoNotify.
+if (-not $NoNotify) {
+    $notifyFile = Join-Path $env:APPDATA "PulseWire\release-notify.json"
+    if (Test-Path $notifyFile) {
+        try {
+            $cfg = Get-Content $notifyFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            $url = "https://github.com/luc1ferSemerninov/PulseWire/releases/tag/$tag"
+            $esc = { param($t) $t.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;') }
+            $text = "<b>PulseWire $version</b>`n`n$(& $esc $Notes)`n`n<a href=`"$url`">Скачать / подробнее</a>`nКлиенты обновятся сами при запуске или в течение 20 минут."
+            $payload = @{ chat_id = "$($cfg.telegramChatId)"; text = $text; parse_mode = "HTML"; disable_web_page_preview = $true } | ConvertTo-Json -Compress
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+            Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$($cfg.telegramBotToken)/sendMessage" -ContentType "application/json; charset=utf-8" -Body $bytes | Out-Null
+            Write-Host "Telegram: announcement sent."
+        } catch {
+            Write-Warning "Telegram announcement failed: $($_.Exception.Message)"
+        }
+    } else {
+        Write-Host "Telegram: $notifyFile not found, announcement skipped."
+    }
+}
