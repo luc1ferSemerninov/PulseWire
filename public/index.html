@@ -46,6 +46,7 @@
         </div>
         <div class="voice-dock-actions">
           <button id="screenButton" class="dock-button screen-action" disabled title="Показать экран"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span class="btn-label">Экран</span></button>
+          <button id="cameraButton" class="dock-button camera-action" disabled title="Включить камеру" aria-label="Камера"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></svg></button>
           <button id="leaveButton" class="dock-button leave-action" disabled title="Выйти из комнаты" aria-label="Выйти из комнаты"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 15.5c0-1 .4-1.9 1.2-2.5C5.6 11 8.7 10 12 10s6.4 1 8.8 3c.8.6 1.2 1.5 1.2 2.5V17a1 1 0 0 1-1.2 1l-3.6-.7a1 1 0 0 1-.8-1v-1.8a12 12 0 0 0-8.8 0v1.8a1 1 0 0 1-.8 1L3.2 18A1 1 0 0 1 2 17z"/></svg><span class="btn-label">Выйти</span></button>
         </div>
       </div>
@@ -267,6 +268,7 @@
         <div class="settings-hub-brand"><strong>Настройки</strong><span>PulseWire</span></div>
         <button type="button" class="settings-nav-item active" data-settings-tab="appearance"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1 0 1.5-.8 1.5-1.6 0-1-.8-1.4-.8-2.4 0-1 .8-1.7 1.8-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/></svg><span>Оформление</span></button>
         <button type="button" class="settings-nav-item" data-settings-tab="voice"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4"/></svg><span>Голос и звук</span></button>
+        <button type="button" class="settings-nav-item" data-settings-tab="camera"><svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></svg><span>Камера</span></button>
         <button type="button" class="settings-nav-item" data-settings-tab="chat"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg><span>Чат</span></button>
         <button type="button" class="settings-nav-item" data-settings-tab="stream"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>Трансляция</span></button>
         <button type="button" class="settings-nav-item" data-settings-tab="hotkeys"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span>Хоткеи</span></button>
@@ -335,6 +337,34 @@
             <div class="settings-sticky-actions"><button id="applyAudioSettingsButton" class="primary">Применить голосовые настройки</button></div>
           </div>
 
+          <div class="settings-pane" data-settings-pane="camera">
+            <div class="settings-page-intro"><h3>Камера</h3><p>Фильтры и фон применяются до отправки — собеседники видят уже готовую картинку.</p></div>
+            <div class="camera-studio">
+              <div class="camera-preview-box">
+                <video id="cameraPreview" autoplay playsinline muted></video>
+                <div id="cameraPreviewEmpty" class="camera-preview-empty">Открываю камеру…</div>
+              </div>
+              <div class="camera-side">
+                <label class="field-label" for="cameraDeviceSelect">Камера</label>
+                <select id="cameraDeviceSelect"><option value="">По умолчанию</option></select>
+                <label class="field-label" for="cameraQualitySelect">Качество</label>
+                <select id="cameraQualitySelect"><option value="480p">480p — экономно</option><option value="720p">720p — HD</option><option value="1080p">1080p — Full HD</option></select>
+                <label class="toggle-row compact-toggle"><div><strong>Зеркалить у себя</strong><span>Только твой просмотр, другим не зеркалится</span></div><input id="cameraMirrorToggle" type="checkbox" checked /></label>
+                <button id="cameraToggleButton" class="primary wide" type="button">Включить камеру в комнате</button>
+              </div>
+            </div>
+            <div class="settings-card">
+              <div><strong>Фон</strong><span>Размытие или картинка за тобой. Нейросеть работает на этом компьютере.</span></div>
+              <div id="cameraBackgroundGrid" class="fx-grid"></div>
+              <input id="cameraBackgroundInput" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+            </div>
+            <div class="settings-card">
+              <div><strong>Фильтр</strong><span>Цветокоррекция картинки.</span></div>
+              <div id="cameraFilterGrid" class="fx-grid"></div>
+              <div class="range-setting"><div class="range-setting-head"><div><strong>Яркость</strong><span>Если в комнате темно</span></div><output id="cameraBrightnessValue">100%</output></div><input id="cameraBrightnessSlider" type="range" min="50" max="150" step="5" value="100" /></div>
+            </div>
+          </div>
+
           <div class="settings-pane" data-settings-pane="chat">
             <div class="settings-page-intro"><h3>Чат</h3><p>Размер текста в чате комнаты.</p></div>
             <div class="settings-card">
@@ -354,11 +384,11 @@
               <div class="settings-grid-span"><label class="field-label" for="settingsScreenPrioritySelect">Если канала не хватает</label><select id="settingsScreenPrioritySelect"><option value="fps">Плавность — держать FPS, разрешение может немного проседать</option><option value="resolution">Чёткость — держать разрешение, FPS может проседать</option></select></div>
               <div class="settings-grid-span"><div class="range-setting-head"><div><strong>Битрейт</strong><span>Можно поменять и во время активной трансляции через ⚙ Качество.</span></div><output id="settingsScreenBitrateValue">8 Мбит/с</output></div><input id="settingsScreenBitrateSlider" type="range" min="2" max="40" step="1" value="12" /></div>
             </div>
-            <div class="settings-card stream-engine-card"><div><strong>Звук трансляции</strong><span>Окно — идёт только звук этого окна. Весь экран — весь звук системы, кроме PulseWire, или только выбранное ниже приложение.</span></div>
+            <div class="settings-card stream-engine-card"><div><strong>Звук трансляции</strong><span>Окно — идёт только звук этого окна. Весь экран — звук приложений, весь звук системы или одно выбранное приложение. Всё это есть и в меню по правому клику на трансляции.</span></div>
               <label class="toggle-row compact-toggle"><div><strong>Передавать звук</strong><span>Можно переключить и во время трансляции через «Качество».</span></div><input id="shareSystemAudioToggle" type="checkbox" checked /></label>
               <div class="audio-app-row"><label class="field-label" for="screenAudioAppSelect">Звук при показе всего экрана</label>
-                <div class="audio-app-controls"><select id="screenAudioAppSelect"><option value="">Весь звук системы, кроме PulseWire</option></select><button id="refreshAudioAppsButton" type="button" class="secondary">Обновить</button></div>
-                <span id="screenAudioAppHint" class="stream-audio-hint">Выбери игру или программу, чтобы в трансляцию шёл только её звук. Если у тебя Voicemeeter, Sonar или виртуальный кабель — выбирай приложение, иначе собеседники услышат сами себя.</span></div></div>
+                <div class="audio-app-controls"><select id="screenAudioAppSelect"><option value="">Звук приложений — без микрофона и голосов (рекомендуется)</option><option value="__system__">Весь звук системы, кроме PulseWire</option></select><button id="refreshAudioAppsButton" type="button" class="secondary">Обновить</button></div>
+                <span id="screenAudioAppHint" class="stream-audio-hint">«Звук приложений» берёт звук игр, браузера и т.п. по отдельности и не трогает VB-Cable, Voicemeeter, Discord и твой микрофон.</span></div></div>
             <div class="settings-card"><div class="range-setting-head"><div><strong>Буфер плавности (для просмотра)</strong><span>Сколько зритель держит видео в запасе. Больше — меньше рывков на неровной сети (Radmin), но картинка отстаёт от стримера на это время. 0 = минимальная задержка.</span></div><output id="streamBufferValue">150 мс</output></div><input id="streamBufferSlider" type="range" min="0" max="500" step="25" value="150" /></div>
             <div class="settings-card"><label class="toggle-row"><div><strong>Показывать свой стрим</strong><span>Если выключить, трансляция продолжится другим, но локальный предпросмотр исчезнет. Чужие трансляции никогда не открываются автоматически.</span></div><input id="ownStreamPreviewToggle" type="checkbox" checked /></label></div>
           </div>
@@ -483,6 +513,7 @@
   </div>
 
   <div id="memberContextMenu" class="member-context-menu" hidden></div>
+  <div id="streamContextMenu" class="ctx-menu" role="menu" hidden></div>
 
   <div id="toastContainer" class="toast-container"></div>
 

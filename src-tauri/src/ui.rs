@@ -109,13 +109,16 @@ fn mime_for(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "html" => "text/html; charset=utf-8",
-        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "js" | "mjs" | "cjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "wasm" => "application/wasm",
         "png" => "image/png",
         "svg" => "image/svg+xml",
         "ico" => "image/x-icon",
         "wav" => "audio/wav",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "woff2" => "font/woff2",
         "json" => "application/json; charset=utf-8",
         _ => "application/octet-stream",
     }

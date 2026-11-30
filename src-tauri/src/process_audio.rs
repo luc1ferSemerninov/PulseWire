@@ -18,6 +18,10 @@ pub struct Capture {
 }
 
 impl Capture {
+    /// A capture driven by its own thread that exits once `stop` is set.
+    pub fn from_thread(stop: Arc<AtomicBool>, thread: std::thread::JoinHandle<()>) -> Self {
+        Capture { stop, thread: Some(thread) }
+    }
     pub fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {

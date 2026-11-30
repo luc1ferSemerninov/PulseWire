@@ -1,6 +1,7 @@
 ﻿//! PulseWire desktop (Tauri v2). Replaces the Electron main process.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_mix;
 mod audio_apps;
 mod process_audio;
 mod settings;
@@ -190,7 +191,9 @@ fn schedule_auto_update(shared: &Arc<Shared>, explicit: String, delay: Duration,
 }
 
 fn start_process_audio(shared: &Arc<Shared>, source_id: &str) -> Result<Value, String> {
-    let source_type = if source_id.starts_with("screen:") {
+    let source_type = if source_id.starts_with("apps:") {
+        "apps"
+    } else if source_id.starts_with("screen:") {
         "screen"
     } else if source_id.starts_with("app:") {
         "app"
@@ -199,13 +202,15 @@ fn start_process_audio(shared: &Arc<Shared>, source_id: &str) -> Result<Value, S
     } else {
         return Err("Неизвестный тип источника для audio capture".into());
     };
-    let target = if source_type == "app" {
-        process_audio::Target::Process(source_id[4..].parse::<u32>().map_err(|_| "Некорректный PID приложения".to_string())?)
+    let target = if source_type == "apps" {
+        None
+    } else if source_type == "app" {
+        Some(process_audio::Target::Process(source_id[4..].parse::<u32>().map_err(|_| "Некорректный PID приложения".to_string())?))
     } else if source_type == "window" {
-        process_audio::Target::Window(sources::hwnd_from_source_id(source_id).ok_or("Не удалось определить HWND выбранного окна")?)
+        Some(process_audio::Target::Window(sources::hwnd_from_source_id(source_id).ok_or("Не удалось определить HWND выбранного окна")?))
     } else {
-        // Whole screen: system audio EXCEPT PulseWire's own process tree (WebView2 included).
-        process_audio::Target::ExcludeProcess(std::process::id())
+        // Whole screen, "all system sound": everything EXCEPT PulseWire's own process tree.
+        Some(process_audio::Target::ExcludeProcess(std::process::id()))
     };
     let session_id = uuid::Uuid::new_v4().to_string();
     let id_bytes = session_id.as_bytes().to_vec();
@@ -226,7 +231,13 @@ fn start_process_audio(shared: &Arc<Shared>, source_id: &str) -> Result<Value, S
         me.audio.lock().unwrap().remove(&sid);
         me.emit("desktop:process-audio-state", json!({"sessionId": sid, "phase": "error", "error": err}));
     });
-    let (capture, ready) = process_audio::start(target, sink, on_error)?;
+    let (capture, ready) = match target {
+        Some(target) => process_audio::start(target, sink, on_error)?,
+        None => {
+            drop(on_error);
+            (app_mix::start(sink)?, process_audio::Ready { pid: 0, include: true })
+        }
+    };
     shared.audio.lock().unwrap().insert(session_id.clone(), capture);
     let message = format!("pid={} mode={} rate=48000 channels=2 format=s16le", ready.pid, if ready.include { "include" } else { "exclude" });
     shared.emit("desktop:process-audio-state", json!({"sessionId": session_id, "phase": "ready", "message": message}));
@@ -259,7 +270,7 @@ pub async fn dispatch(shared: Arc<Shared>, command: &str, arg: Value) -> Result<
         }
         "process-audio-start" => {
             let source_id = arg.get("sourceId").and_then(Value::as_str).unwrap_or("").to_string();
-            if !source_id.starts_with("window:") && !source_id.starts_with("screen:") && !source_id.starts_with("app:") {
+            if !source_id.starts_with("window:") && !source_id.starts_with("screen:") && !source_id.starts_with("app:") && !source_id.starts_with("apps:") {
                 return Err("Некорректный источник audio capture".into());
             }
             let me = shared.clone();

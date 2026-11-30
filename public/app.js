@@ -125,6 +125,360 @@ const ICON = {
   lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>'
 };
 
+// =================================================================== camera
+// Webcam with filters and backgrounds. The effects run in camera-worker.js
+// (TrackProcessor -> OffscreenCanvas -> TrackGenerator). Video goes to every
+// participant on its own peer connection (channel "camera") with the room's ICE
+// policy, so in a relay room it travels through the server's TURN like voice.
+const CAMERA_FILTERS = [['none', 'Без фильтра'], ['soft', 'Мягкий'], ['warm', 'Тёплый'], ['cold', 'Холодный'], ['vivid', 'Яркий'], ['dramatic', 'Контраст'], ['vintage', 'Винтаж'], ['bw', 'Ч/Б'], ['noir', 'Нуар']];
+const CAMERA_BACKGROUNDS = [['none', 'Нет'], ['blur-light', 'Лёгкое размытие'], ['blur', 'Размытие'], ['aurora', 'Аврора'], ['sunset', 'Закат'], ['ocean', 'Океан'], ['bokeh', 'Огоньки'], ['studio', 'Студия'], ['mint', 'Мята'], ['custom', 'Своя картинка']];
+const CAMERA_QUALITY = { '480p': { width: 854, height: 480, kbps: 700 }, '720p': { width: 1280, height: 720, kbps: 1400 }, '1080p': { width: 1920, height: 1080, kbps: 2500 } };
+let cameraSettings = (() => {
+  const base = { deviceId: '', quality: '720p', filter: 'none', brightness: 100, background: 'none', mirror: true };
+  try { return { ...base, ...JSON.parse(localStorage.getItem('p2p-camera-settings') || '{}') }; } catch { return base; }
+})();
+let cameraOn = false;               // sending to the room
+let cameraPipeline = null;          // { raw, track, stream, worker }
+let cameraPipelineStarting = null;
+const cameraOut = new Map();        // peerId -> { pc, sender }
+const cameraIn = new Map();         // peerId -> { pc, stream }
+const cameraVideoEls = new Map();   // peerId -> <video> reused across renders
+
+function saveCameraSettings() {
+  try { localStorage.setItem('p2p-camera-settings', JSON.stringify(cameraSettings)); } catch {}
+}
+
+function cameraFxSupported() {
+  return typeof MediaStreamTrackProcessor === 'function' && typeof MediaStreamTrackGenerator === 'function' && typeof Worker === 'function';
+}
+
+async function loadCameraBackgroundBitmap() {
+  if (cameraSettings.background !== 'custom') return null;
+  const data = localStorage.getItem('p2p-camera-bg');
+  if (!data) return null;
+  try { return await createImageBitmap(await (await fetch(data)).blob()); } catch { return null; }
+}
+
+async function pushCameraSettings() {
+  saveCameraSettings();
+  if (!cameraPipeline?.worker) return;
+  const bgImage = await loadCameraBackgroundBitmap();
+  cameraPipeline.worker.postMessage({ type: 'settings', settings: { filter: cameraSettings.filter, brightness: cameraSettings.brightness, background: cameraSettings.background }, bgImage }, bgImage ? [bgImage] : []);
+}
+
+async function ensureCameraPipeline() {
+  if (cameraPipeline) return cameraPipeline;
+  if (cameraPipelineStarting) return cameraPipelineStarting;
+  cameraPipelineStarting = (async () => {
+    const q = CAMERA_QUALITY[cameraSettings.quality] || CAMERA_QUALITY['720p'];
+    const video = { width: { ideal: q.width }, height: { ideal: q.height }, frameRate: { ideal: 30, max: 30 } };
+    if (cameraSettings.deviceId) video.deviceId = { exact: cameraSettings.deviceId };
+    let raw;
+    try {
+      raw = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+    } catch (error) {
+      if (cameraSettings.deviceId && error?.name === 'OverconstrainedError') {
+        cameraSettings.deviceId = ''; saveCameraSettings();
+        delete video.deviceId;
+        raw = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+      } else throw error;
+    }
+    const rawTrack = raw.getVideoTracks()[0];
+    rawTrack.contentHint = 'motion';
+    let track = rawTrack, worker = null;
+    if (cameraFxSupported()) {
+      const processor = new MediaStreamTrackProcessor({ track: rawTrack });
+      const generator = new MediaStreamTrackGenerator({ kind: 'video' });
+      worker = new Worker('/camera-worker.js');
+      worker.onmessage = ({ data }) => {
+        if (data?.type === 'error') { console.warn('Camera fx:', data.message); if (/Фон/.test(data.message)) toast(data.message, 'error'); }
+      };
+      worker.postMessage({ type: 'start', readable: processor.readable, writable: generator.writable }, [processor.readable, generator.writable]);
+      track = generator;
+    }
+    rawTrack.addEventListener('ended', () => { if (cameraPipeline?.raw === raw) { toast('Камера отключилась', 'error'); stopCamera(); } });
+    cameraPipeline = { raw, track, stream: new MediaStream([track]), worker };
+    await pushCameraSettings();
+    return cameraPipeline;
+  })();
+  try { return await cameraPipelineStarting; } finally { cameraPipelineStarting = null; }
+}
+
+function releaseCameraPipeline() {
+  const p = cameraPipeline;
+  cameraPipeline = null;
+  if (!p) return;
+  try { p.worker?.postMessage({ type: 'stop' }); } catch {}
+  setTimeout(() => { try { p.worker?.terminate(); } catch {} }, 300);
+  p.raw.getTracks().forEach(track => track.stop());
+  try { p.track.stop(); } catch {}
+  cameraVideoEls.get(socket?.id)?.remove();
+  cameraVideoEls.delete(socket?.id);
+}
+
+async function toggleCamera() {
+  if (cameraOn) return stopCamera();
+  if (!currentRoom) return toast('Сначала войди в комнату', 'muted');
+  try {
+    await ensureCameraPipeline();
+  } catch (error) {
+    const name = String(error?.name || '');
+    toast(name === 'NotAllowedError' ? 'Нет доступа к камере' : name === 'NotFoundError' ? 'Камера не найдена' : name === 'NotReadableError' ? 'Камера занята другой программой' : `Камера не включилась: ${error?.message || error}`, 'error');
+    return;
+  }
+  cameraOn = true;
+  playControlSound?.('stream-start');
+  emitPresence({ camera: true });
+  syncCameraOutgoing();
+  renderRoom();
+}
+
+function stopCamera() {
+  const wasOn = cameraOn;
+  cameraOn = false;
+  for (const peerId of [...cameraOut.keys()]) {
+    sendSignal(peerId, 'screen-stop', { channel: 'camera' });
+    closeCameraOut(peerId);
+  }
+  if (!settingsCameraPreviewActive()) releaseCameraPipeline();
+  if (wasOn) { emitPresence({ camera: false }); playControlSound?.('stream-stop'); }
+  renderRoom();
+}
+
+function settingsCameraPreviewActive() {
+  return Boolean(els.settingsModal?.classList.contains('visible') && settingsActiveTab === 'camera');
+}
+
+function cameraEncoding(sender) {
+  const q = CAMERA_QUALITY[cameraSettings.quality] || CAMERA_QUALITY['720p'];
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings?.length) params.encodings = [{}];
+    params.encodings[0].maxBitrate = q.kbps * 1000;
+    params.encodings[0].maxFramerate = 30;
+    params.degradationPreference = 'balanced';
+    sender.setParameters(params).catch(() => {});
+  } catch {}
+}
+
+// Every other participant gets our camera; called from renderRoom, so joins,
+// leaves and transport rebuilds all converge here.
+function syncCameraOutgoing() {
+  if (!currentRoom) { if (cameraOn) stopCamera(); return; }
+  if (!cameraOn || !cameraPipeline) return;
+  for (const p of participants) {
+    if (p.id === socket?.id || cameraOut.has(p.id)) continue;
+    startCameraOut(p.id).catch(error => console.warn('Camera offer failed', error));
+  }
+  for (const peerId of [...cameraOut.keys()]) if (!participants.some(p => p.id === peerId)) closeCameraOut(peerId);
+}
+
+async function startCameraOut(peerId) {
+  const pc = new RTCPeerConnection(rtcRoomConfig());
+  const entry = { pc, sender: null };
+  cameraOut.set(peerId, entry);
+  const tx = pc.addTransceiver(cameraPipeline.track, { direction: 'sendonly', streams: [cameraPipeline.stream] });
+  entry.sender = tx.sender;
+  pc.onicecandidate = event => sendRoomCandidate(peerId, 'camera', 'cam-pub', event.candidate);
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') cameraEncoding(entry.sender);
+    if (pc.connectionState === 'failed' && cameraOut.get(peerId) === entry) {
+      closeCameraOut(peerId);
+      setTimeout(() => syncCameraOutgoing(), 2500); // retry once things settle
+    }
+  };
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  sendSignal(peerId, 'offer', { channel: 'camera', sessionId: 'cam-pub', description: pc.localDescription });
+}
+
+function closeCameraOut(peerId) {
+  const entry = cameraOut.get(peerId);
+  if (!entry) return;
+  cameraOut.delete(peerId);
+  entry.pc.onicecandidate = entry.pc.onconnectionstatechange = null;
+  try { entry.pc.close(); } catch {}
+}
+
+function closeCameraIn(peerId) {
+  const entry = cameraIn.get(peerId);
+  if (!entry) return;
+  cameraIn.delete(peerId);
+  entry.pc.ontrack = entry.pc.onicecandidate = null;
+  try { entry.pc.close(); } catch {}
+  cameraVideoEls.get(peerId)?.remove();
+  cameraVideoEls.delete(peerId);
+}
+
+async function handleCameraSignal(from, type, data) {
+  const role = data.sessionId;
+  if (type === 'screen-stop') { closeCameraIn(from); renderRoom(); return; }
+  if (type === 'offer') {
+    closeCameraIn(from);
+    const pc = new RTCPeerConnection(rtcRoomConfig());
+    const entry = { pc, stream: new MediaStream() };
+    cameraIn.set(from, entry);
+    pc.ontrack = event => {
+      entry.stream = event.streams?.[0] || new MediaStream([event.track]);
+      event.track.addEventListener('unmute', () => renderVoiceGrid());
+      renderVoiceGrid();
+    };
+    pc.onicecandidate = event => sendRoomCandidate(from, 'camera', 'cam-sub', event.candidate);
+    await pc.setRemoteDescription(data.description);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    sendSignal(from, 'answer', { channel: 'camera', sessionId: 'cam-sub', description: pc.localDescription });
+    return;
+  }
+  if (type === 'answer') {
+    const entry = cameraOut.get(from);
+    if (entry && entry.pc.signalingState === 'have-local-offer') await entry.pc.setRemoteDescription(data.description);
+    return;
+  }
+  if (type === 'ice-candidate' && data.candidate) {
+    const entry = role === 'cam-pub' ? cameraIn.get(from) : cameraOut.get(from);
+    if (entry) await entry.pc.addIceCandidate(data.candidate).catch(() => {});
+  }
+}
+
+function cameraStreamFor(participant) {
+  if (participant.id === socket?.id) return cameraOn && cameraPipeline ? cameraPipeline.stream : null;
+  if (!participant.camera) return null;
+  const stream = cameraIn.get(participant.id)?.stream;
+  return stream?.getVideoTracks().some(track => track.readyState === 'live') ? stream : null;
+}
+
+function cameraVideoElement(peerId, stream) {
+  let video = cameraVideoEls.get(peerId);
+  if (!video) {
+    video = document.createElement('video');
+    video.autoplay = true; video.playsInline = true; video.muted = true;
+    video.className = 'voice-card-camera';
+    cameraVideoEls.set(peerId, video);
+  }
+  if (video.srcObject !== stream) video.srcObject = stream;
+  video.classList.toggle('mirror', peerId === socket?.id && cameraSettings.mirror);
+  return video;
+}
+
+function mountCameraVideos() {
+  els.voiceGrid.querySelectorAll('[data-cam-slot]').forEach(slot => {
+    const peerId = slot.dataset.camSlot;
+    const participant = participants.find(p => p.id === peerId);
+    const stream = participant && cameraStreamFor(participant);
+    if (!stream) return;
+    const video = cameraVideoElement(peerId, stream);
+    slot.replaceWith(video);
+    video.play?.().catch(() => {});
+  });
+}
+
+// ---------------------------------------------------------------- settings UI
+function renderCameraSettings() {
+  if (!els.cameraFilterGrid) return;
+  els.cameraFilterGrid.innerHTML = CAMERA_FILTERS.map(([id, label]) => `<button type="button" class="fx-chip ${cameraSettings.filter === id ? 'active' : ''}" data-camera-filter="${id}"><span class="fx-swatch fx-${id}"></span><small>${label}</small></button>`).join('');
+  const custom = localStorage.getItem('p2p-camera-bg');
+  els.cameraBackgroundGrid.innerHTML = CAMERA_BACKGROUNDS.map(([id, label]) => `<button type="button" class="fx-chip ${cameraSettings.background === id ? 'active' : ''}" data-camera-bg="${id}"><span class="fx-bg fx-bg-${id}"${id === 'custom' && custom ? ` style="background-image:url(${custom})"` : ''}>${id === 'custom' && !custom ? '+' : ''}</span><small>${label}</small></button>`).join('');
+  if (els.cameraQualitySelect) els.cameraQualitySelect.value = cameraSettings.quality;
+  if (els.cameraMirrorToggle) els.cameraMirrorToggle.checked = Boolean(cameraSettings.mirror);
+  if (els.cameraBrightnessSlider) { els.cameraBrightnessSlider.value = String(cameraSettings.brightness); els.cameraBrightnessValue.textContent = `${cameraSettings.brightness}%`; }
+  if (els.cameraToggleButton) {
+    els.cameraToggleButton.textContent = cameraOn ? 'Выключить камеру' : 'Включить камеру в комнате';
+    els.cameraToggleButton.disabled = !currentRoom && !cameraOn;
+  }
+}
+
+async function populateCameraDevices() {
+  if (!els.cameraDeviceSelect) return;
+  try {
+    const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    els.cameraDeviceSelect.innerHTML = devices.length
+      ? devices.map((d, i) => `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || `Камера ${i + 1}`)}</option>`).join('')
+      : '<option value="">Камера не найдена</option>';
+    if (cameraSettings.deviceId && devices.some(d => d.deviceId === cameraSettings.deviceId)) els.cameraDeviceSelect.value = cameraSettings.deviceId;
+  } catch {}
+}
+
+async function startCameraPreview() {
+  renderCameraSettings();
+  if (!els.cameraPreview) return;
+  try {
+    const p = await ensureCameraPipeline();
+    await populateCameraDevices();
+    els.cameraPreview.srcObject = p.stream;
+    els.cameraPreview.classList.toggle('mirror', Boolean(cameraSettings.mirror));
+    els.cameraPreview.play?.().catch(() => {});
+    els.cameraPreviewEmpty.hidden = true;
+  } catch (error) {
+    els.cameraPreviewEmpty.hidden = false;
+    els.cameraPreviewEmpty.textContent = error?.name === 'NotFoundError' ? 'Камера не найдена' : error?.name === 'NotReadableError' ? 'Камера занята другой программой' : 'Не удалось открыть камеру';
+  }
+}
+
+function stopCameraPreview() {
+  if (els.cameraPreview) els.cameraPreview.srcObject = null;
+  if (!cameraOn) releaseCameraPipeline();
+}
+
+async function restartCameraPipeline() {
+  const wasOn = cameraOn;
+  const peers = [...cameraOut.keys()];
+  peers.forEach(closeCameraOut);
+  releaseCameraPipeline();
+  try { await ensureCameraPipeline(); } catch (error) { toast(`Камера не перезапустилась: ${error?.message || error}`, 'error'); if (wasOn) stopCamera(); return; }
+  if (settingsCameraPreviewActive()) await startCameraPreview();
+  if (wasOn) syncCameraOutgoing();
+  renderVoiceGrid();
+}
+
+function bindCameraUi() {
+  els.cameraButton?.addEventListener('click', toggleCamera);
+  els.cameraToggleButton?.addEventListener('click', async () => { await toggleCamera(); renderCameraSettings(); });
+  els.cameraFilterGrid?.addEventListener('click', event => {
+    const chip = event.target.closest('[data-camera-filter]'); if (!chip) return;
+    cameraSettings.filter = chip.dataset.cameraFilter; renderCameraSettings(); pushCameraSettings();
+  });
+  els.cameraBackgroundGrid?.addEventListener('click', event => {
+    const chip = event.target.closest('[data-camera-bg]'); if (!chip) return;
+    const id = chip.dataset.cameraBg;
+    if (id === 'custom' && (!localStorage.getItem('p2p-camera-bg') || event.altKey || cameraSettings.background === 'custom')) { els.cameraBackgroundInput?.click(); return; }
+    cameraSettings.background = id; renderCameraSettings(); pushCameraSettings();
+  });
+  els.cameraBackgroundInput?.addEventListener('change', async () => {
+    const file = els.cameraBackgroundInput.files?.[0];
+    els.cameraBackgroundInput.value = '';
+    if (!file) return;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, 1280 / bitmap.width, 720 / bitmap.height);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      localStorage.setItem('p2p-camera-bg', canvas.toDataURL('image/jpeg', 0.85));
+      cameraSettings.background = 'custom';
+      renderCameraSettings(); pushCameraSettings();
+      toast('Фон обновлён', 'muted');
+    } catch (error) { toast(`Картинка не подошла: ${error?.message || error}`, 'error'); }
+  });
+  els.cameraBrightnessSlider?.addEventListener('input', () => {
+    cameraSettings.brightness = clampNumber(els.cameraBrightnessSlider.value, 100, 50, 150);
+    els.cameraBrightnessValue.textContent = `${cameraSettings.brightness}%`;
+    pushCameraSettings();
+  });
+  els.cameraMirrorToggle?.addEventListener('change', () => {
+    cameraSettings.mirror = Boolean(els.cameraMirrorToggle.checked); saveCameraSettings();
+    els.cameraPreview?.classList.toggle('mirror', cameraSettings.mirror);
+    renderVoiceGrid();
+  });
+  els.cameraQualitySelect?.addEventListener('change', () => {
+    cameraSettings.quality = CAMERA_QUALITY[els.cameraQualitySelect.value] ? els.cameraQualitySelect.value : '720p';
+    saveCameraSettings(); restartCameraPipeline();
+  });
+  els.cameraDeviceSelect?.addEventListener('change', () => {
+    cameraSettings.deviceId = els.cameraDeviceSelect.value || ''; saveCameraSettings(); restartCameraPipeline();
+  });
+}
+
 const AVATAR_PACK = [
   { id: 'initials', label: 'Инициалы', kind: null },
   { id: 'ghost', label: 'Ghost', kind: 'ghost', a: '#8d72ff', b: '#4936a8' },
@@ -266,7 +620,7 @@ const els = Object.fromEntries([
   'createPrivateToggle', 'createPasswordWrap', 'roomPasswordInput', 'confirmCreateRoomButton',
   'roomPasswordModal', 'roomPasswordTitle', 'roomJoinPasswordInput', 'confirmRoomPasswordButton',
   'roomManageModal', 'manageRoomNameInput', 'manageRoomLockedToggle', 'manageRoomPasswordInput', 'ownerPasswordSettings', 'removeRoomPasswordButton', 'applyRoomManageButton', 'closeRoomButton',
-  'membersTabButton', 'chatTabButton', 'voiceDock', 'voiceDockState', 'voiceDockRoom', 'voiceDockSignal', 'profileHeroAvatar', 'profileHeroName', 'chatUnreadBadge', 'membersPane', 'chatPane', 'chatMessages', 'chatTyping', 'chatInput', 'chatSendButton',
+  'membersTabButton', 'chatTabButton', 'cameraButton', 'cameraToggleButton', 'cameraFilterGrid', 'cameraBackgroundGrid', 'cameraBackgroundInput', 'cameraBrightnessSlider', 'cameraBrightnessValue', 'cameraMirrorToggle', 'cameraQualitySelect', 'cameraDeviceSelect', 'cameraPreview', 'cameraPreviewEmpty', 'streamContextMenu', 'voiceDock', 'voiceDockState', 'voiceDockRoom', 'voiceDockSignal', 'profileHeroAvatar', 'profileHeroName', 'chatUnreadBadge', 'membersPane', 'chatPane', 'chatMessages', 'chatTyping', 'chatInput', 'chatSendButton',
   'settingsModal', 'settingsPageTitle', 'settingsProfileButton', 'themeGrid', 'themeSoundSetting', 'themeSoundSlider', 'themeSoundValue',
   'uiScaleSlider', 'uiScaleValue', 'chatScaleSlider', 'chatScaleValue', 'themeAccentInput', 'themeAccentPresets', 'resetThemeAccentButton',
   'micSelect', 'speakerSelect', 'micLevelText', 'micLevelBar', 'noiseSuppressionMode', 'noiseGateSetting', 'noiseGateSlider', 'noiseGateValue', 'denoiseStatus',
@@ -301,7 +655,6 @@ let customAvatarData = '';
 let pendingCustomAvatarData = '';
 let currentTheme = normalizeThemeId(localStorage.getItem('p2p-theme'));
 let themeAccent = normalizeAccentColor(localStorage.getItem('p2p-theme-accent') || '');
-let meowAudioContext = null;
 let lastMeowAt = 0;
 let nastinaMeowAudios = [];
 let nastinaMeowCursor = 0;
@@ -623,7 +976,7 @@ function bindUi() {
     screenAudioApp = String(els.screenAudioAppSelect.value || '');
     localStorage.setItem('p2p-screen-audio-app', screenAudioApp);
     queuePersistClientSettings({ screenAudioApp });
-    toast(screenAudioApp ? `Звук трансляции: только ${screenAudioApp}` : 'Звук трансляции: весь звук системы, кроме PulseWire', 'muted');
+    toast(screenAudioApp === '__system__' ? 'Звук трансляции: весь звук системы, кроме PulseWire' : screenAudioApp ? `Звук трансляции: только ${screenAudioApp}` : 'Звук трансляции: звук приложений', 'muted');
   });
   els.settingsScreenCodecSelect?.addEventListener('change', () => {
     screenCodec = els.settingsScreenCodecSelect.value === 'av1' ? 'av1' : 'h264';
@@ -652,6 +1005,14 @@ function bindUi() {
   els.screenGrid.addEventListener('click', handleScreenGridClick);
   els.screenGrid.addEventListener('input', handleScreenGridInput);
   els.screenGrid.addEventListener('dblclick', handleScreenGridDoubleClick);
+  els.screenGrid.addEventListener('contextmenu', handleScreenGridContextMenu);
+  bindCameraUi();
+  els.streamContextMenu?.addEventListener('click', handleStreamMenuClick);
+  els.streamContextMenu?.addEventListener('input', handleStreamMenuInput);
+  document.addEventListener('pointerdown', event => { if (!event.target.closest?.('#streamContextMenu')) hideStreamMenu(); }, { capture:true });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') hideStreamMenu(); });
+  window.addEventListener('blur', hideStreamMenu);
+  window.addEventListener('resize', hideStreamMenu);
   els.leaveButton.addEventListener('click', leaveRoom);
   els.saveProfileButton.addEventListener('click', saveProfile);
   els.displayNameInput.addEventListener('input', () => renderProfileHero());
@@ -974,14 +1335,17 @@ function applyChatScale() {
 }
 
 function switchSettingsTab(tab) {
-  const allowed = ['appearance','voice','chat','stream','hotkeys','updates'];
+  const allowed = ['appearance','voice','camera','chat','stream','hotkeys','updates'];
+  const previous = settingsActiveTab;
   settingsActiveTab = allowed.includes(tab) ? tab : 'appearance';
+  if (settingsActiveTab === 'camera') startCameraPreview();
+  else if (previous === 'camera') stopCameraPreview();
   if (settingsActiveTab === 'stream') refreshAudioApps().catch(() => {});
   localStorage.setItem('p2p-settings-tab', settingsActiveTab);
   queuePersistClientSettings({ settingsActiveTab });
   document.querySelectorAll('[data-settings-tab]').forEach(button => button.classList.toggle('active', button.dataset.settingsTab === settingsActiveTab));
   document.querySelectorAll('[data-settings-pane]').forEach(pane => pane.classList.toggle('active', pane.dataset.settingsPane === settingsActiveTab));
-  const titles = { appearance:'Оформление', voice:'Голос и звук', chat:'Чат', stream:'Трансляция', hotkeys:'Хоткеи', updates:'Обновления' };
+  const titles = { appearance:'Оформление', voice:'Голос и звук', camera:'Камера', chat:'Чат', stream:'Трансляция', hotkeys:'Хоткеи', updates:'Обновления' };
   if (els.settingsPageTitle) els.settingsPageTitle.textContent = titles[settingsActiveTab] || 'Настройки';
   if (settingsActiveTab === 'updates') checkForUpdates(true).catch(() => {});
 }
@@ -1944,7 +2308,9 @@ function updateThemeSoundUi() {
 const NASTINA_MEOW_SOURCES = [
   '/sounds/nastina-meow-1.wav',
   '/sounds/nastina-meow-2.wav',
-  '/sounds/nastina-meow-3.wav'
+  '/sounds/nastina-meow-3.wav',
+  '/sounds/nastina-meow-4.wav',
+  '/sounds/nastina-meow-5.wav'
 ];
 
 function preloadNastinaMeows() {
@@ -1960,50 +2326,24 @@ function preloadNastinaMeows() {
 
 function playNastinaMeow() {
   const now = Date.now();
-  if (now - lastMeowAt < 110) return;
+  // Real recordings are ~1 s long: one meow at a time, a random one each time.
+  if (now - lastMeowAt < 450) return;
   lastMeowAt = now;
   preloadNastinaMeows();
-  const audio = nastinaMeowAudios[nastinaMeowCursor++ % Math.max(1, nastinaMeowAudios.length)];
-  if (!audio) return playNastinaMeowSynthFallback();
+  const count = Math.max(1, nastinaMeowAudios.length);
+  nastinaMeowCursor = (nastinaMeowCursor + 1 + Math.floor(Math.random() * (count - 1))) % count;
+  const audio = nastinaMeowAudios[nastinaMeowCursor];
+  if (!audio) return;
+  nastinaMeowAudios.forEach(other => { if (other !== audio && !other.paused) other.pause(); });
   try {
     audio.pause();
     audio.currentTime = 0;
     audio.volume = Math.max(0, Math.min(1, themeSoundPercent / 100));
     const playback = audio.play();
-    if (playback?.catch) playback.catch(() => playNastinaMeowSynthFallback());
-  } catch {
-    playNastinaMeowSynthFallback();
-  }
+    if (playback?.catch) playback.catch(() => {});
+  } catch {}
 }
 
-function playNastinaMeowSynthFallback() {
-  try {
-    meowAudioContext ||= new (window.AudioContext || window.webkitAudioContext)();
-    const ctx = meowAudioContext;
-    const start = () => {
-      const t = ctx.currentTime;
-      const gain = ctx.createGain();
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass'; filter.frequency.value = 1050; filter.Q.value = 1.2;
-      gain.gain.setValueAtTime(0.0001, t);
-      const themeGain = Math.max(0.002, 0.055 * (themeSoundPercent / 100));
-      gain.gain.exponentialRampToValueAtTime(themeGain, t + 0.02);
-      gain.gain.exponentialRampToValueAtTime(Math.max(0.001, themeGain * 0.35), t + 0.20);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(430, t);
-      osc.frequency.exponentialRampToValueAtTime(720, t + 0.12);
-      osc.frequency.exponentialRampToValueAtTime(350, t + 0.40);
-      osc.connect(filter); filter.connect(gain); gain.connect(ctx.destination);
-      osc.start(t); osc.stop(t + 0.43);
-    };
-    if (ctx.state === 'suspended') ctx.resume().then(start).catch(() => {});
-    else start();
-  } catch (error) {
-    console.debug('Meow failed', error);
-  }
-}
 
 function openCreateRoomModal() {
   if (!displayName) return openProfile();
@@ -2891,6 +3231,7 @@ async function handleSignalMessage({ from, type, data }) {
   if (!from || !type) return;
   const channel = data?.channel || 'voice';
   if (channel === 'screen') return handleScreenSignal(from, type, data || {});
+  if (channel === 'camera') return handleCameraSignal(from, type, data || {});
   return handleVoiceSignal(from, type, data || {});
 }
 
@@ -3296,7 +3637,7 @@ function updateLiveScreenAudioHint() {
   }
   els.liveScreenAudioHint.textContent = currentScreenSourceType === 'window'
     ? 'Окно: звук процесса выбранного окна. Если несколько окон делят один процесс, звук отключится вместо утечки соседнего окна.'
-    : 'Весь экран: весь системный звук Windows, кроме самого PulseWire и голосов собеседников.';
+    : screenAudioApp === '__system__' ? 'Весь экран: весь звук системы, кроме PulseWire.' : screenAudioApp ? `Весь экран: только звук ${screenAudioApp}.` : 'Весь экран: звук приложений, без микрофона и голосов.';
 }
 
 function openLiveStreamSettings() {
@@ -3661,16 +4002,17 @@ async function refreshAudioApps(announce = false) {
   let list = { apps: [], mixers: [] };
   try { list = await window.desktopApi.getAudioApps(); } catch (error) { console.warn('Audio apps unavailable', error); }
   const names = [...new Set((list.apps || []).map(app => String(app.name)))].sort((a, b) => a.localeCompare(b));
-  if (screenAudioApp && !names.some(name => name.toLowerCase() === screenAudioApp.toLowerCase())) names.unshift(screenAudioApp);
-  els.screenAudioAppSelect.innerHTML = '<option value="">Весь звук системы, кроме PulseWire</option>'
+  if (screenAudioApp && screenAudioApp !== '__system__' && !names.some(name => name.toLowerCase() === screenAudioApp.toLowerCase())) names.unshift(screenAudioApp);
+  els.screenAudioAppSelect.innerHTML = '<option value="">Звук приложений — без микрофона и голосов (рекомендуется)</option><option value="__system__">Весь звук системы, кроме PulseWire</option>'
     + names.map(name => `<option value="${escapeHtml(name)}">Только ${escapeHtml(name)}</option>`).join('');
   els.screenAudioAppSelect.value = screenAudioApp;
   const mixer = (list.mixers || [])[0] || (/voicemeeter|cable|sonar/i.test(els.speakerSelect?.selectedOptions?.[0]?.textContent || '') ? 'виртуальное устройство' : '');
   if (els.screenAudioAppHint) {
-    els.screenAudioAppHint.textContent = mixer && !screenAudioApp
-      ? `Найден ${mixer}: при «весь звук» собеседники услышат сами себя. Выбери приложение (игру), звук которого нужен.`
-      : 'Выбери игру или программу, чтобы в трансляцию шёл только её звук. Список — приложения, которые сейчас играют звук.';
-    els.screenAudioAppHint.classList.toggle('warn', Boolean(mixer && !screenAudioApp));
+    const risky = Boolean(mixer && screenAudioApp === '__system__');
+    els.screenAudioAppHint.textContent = risky
+      ? `Найден ${mixer}: при «весь звук системы» зрители услышат твой микрофон и сами себя. Лучше «Звук приложений».`
+      : '«Звук приложений» берёт звук игр, браузера и т.п. по отдельности и не трогает VB-Cable, Voicemeeter, Discord и твой микрофон.';
+    els.screenAudioAppHint.classList.toggle('warn', risky);
   }
   if (announce) toast(`Найдено приложений со звуком: ${names.length}`, 'muted');
 }
@@ -3853,11 +4195,13 @@ function closePeer(peerId) {
   }
   closeOutgoingScreen(peerId, false);
   closeIncomingScreen(peerId);
+  closeCameraOut(peerId);
+  closeCameraIn(peerId);
   renderRoom();
 }
 
 function closeAllPeers() {
-  [...new Set([...peers.keys(), ...outgoingScreens.keys(), ...[...incomingScreens.values()].map(x => x.peerId)])].forEach(closePeer);
+  [...new Set([...peers.keys(), ...outgoingScreens.keys(), ...[...incomingScreens.values()].map(x => x.peerId), ...cameraOut.keys(), ...cameraIn.keys()])].forEach(closePeer);
 }
 
 
@@ -3884,10 +4228,20 @@ async function applyServerMuteEnforcement() {
   renderControls();
 }
 
+let mutedBeforeDeafen = false;
+function setMicMuted(value) {
+  muted = Boolean(value);
+  const track = localMicStream?.getAudioTracks()[0];
+  if (track) track.enabled = !muted && !serverMuted;
+  if (muted && speaking) setSpeaking(false);
+}
+
 function toggleMute() {
   if (serverMuted) return toast('Микрофон заблокирован администратором', 'error');
   const track = localMicStream?.getAudioTracks()[0];
   if (!track) return;
+  // Turning the mic on while deafened also brings the sound back.
+  if (deafened && muted) { deafened = false; applyDeafenState(); }
   muted = !muted;
   track.enabled = !muted && !serverMuted;
   if (!muted && serverMuted) toast('Микрофон заблокирован администратором', 'error');
@@ -3899,6 +4253,9 @@ function toggleMute() {
 
 function toggleDeafen() {
   deafened = !deafened;
+  // Deafen = no sound AND no mic; undeafen restores the mic as it was.
+  if (deafened) { mutedBeforeDeafen = muted; setMicMuted(true); }
+  else setMicMuted(mutedBeforeDeafen);
   applyDeafenState();
   playControlSound(deafened ? 'deafen-on' : 'deafen-off');
   emitPresence();
@@ -3984,7 +4341,13 @@ async function attachScreenAudio(videoStream, sourceId, withAudio) {
   // Whole screen + an app picked in settings: take only that app's sound. With
   // Voicemeeter / Sonar / a virtual cable "everything except PulseWire" also
   // grabs the mixer re-playing the call, so viewers would hear themselves.
-  if (sourceType === 'screen' && screenAudioApp && window.desktopApi?.getAudioApps) {
+  if (sourceType === 'screen' && !screenAudioApp) {
+    // Default: every app's own sound, skipping the mic / call that VB-Cable,
+    // Voicemeeter or Sonar re-play (that was the "viewers hear themselves" echo).
+    sourceId = 'apps:';
+  } else if (sourceType === 'screen' && screenAudioApp === '__system__') {
+    // Old mode on request: all system sound except PulseWire.
+  } else if (sourceType === 'screen' && screenAudioApp && window.desktopApi?.getAudioApps) {
     try {
       const list = await window.desktopApi.getAudioApps();
       const app = (list?.apps || []).find(item => String(item.name).toLowerCase() === screenAudioApp.toLowerCase());
@@ -4021,6 +4384,28 @@ function screenAudioMeta(stream, requested = false) {
     mode:'unknown',
     error:''
   };
+}
+
+// The streamer's speaker button / menu item: mute is instant (the audio track
+// sends silence), turning it on when the stream has no audio starts capture.
+async function toggleOwnStreamAudio(force = null) {
+  if (!screenStream) return;
+  const tracks = screenStream.getAudioTracks();
+  if (!tracks.length) {
+    if (force === false) return;
+    try {
+      const ok = await replaceLiveScreenAudio(true);
+      if (!ok) throw new Error('не поддерживается');
+      const got = Boolean(screenStream?.getAudioTracks().length);
+      toast(got ? 'Звук трансляции включён' : 'Звук не удалось захватить', got ? 'default' : 'error');
+    } catch (error) { toast(`Звук не включился: ${error.message}`, 'error'); }
+    renderScreenGrid();
+    return;
+  }
+  const enable = force === null ? !tracks.some(track => track.enabled) : Boolean(force);
+  tracks.forEach(track => { track.enabled = enable; });
+  toast(enable ? 'Зрители снова слышат звук трансляции' : 'Звук трансляции выключен для зрителей', 'muted');
+  renderScreenGrid();
 }
 
 async function replaceLiveScreenAudio(enabled) {
@@ -4273,6 +4658,7 @@ function emitPresence(extra = {}) {
     muted,
     deafened,
     screenSharing: Boolean(screenStream),
+    camera: cameraOn,
     speaking,
     watching: currentlyWatching(),
     ...extra
@@ -4394,6 +4780,7 @@ async function openSettings() {
   syncScreenQualityControls();
   syncSettingsHubControls();
   showModal('settingsModal');
+  if (settingsActiveTab === 'camera') startCameraPreview();
   await populateDevices();
 }
 
@@ -4718,6 +5105,7 @@ function renderRoom() {
   renderQuality();
   renderSideTabs();
   renderChat();
+  syncCameraOutgoing();
 }
 
 function renderTopbar() {
@@ -4823,8 +5211,10 @@ function renderVoiceGrid() {
     const watch = !self && participant.screenSharing && ignoredScreenPeers.has(participant.id)
       ? `<button type="button" class="tile-watch" data-watch-stream-peer="${escapeHtml(participant.id)}">${ICON.screen}<span>Смотреть стрим</span></button>`
       : (self && screenStream && !ownStreamPreviewEnabled ? `<button type="button" class="tile-watch" data-show-self-preview>${ICON.screen}<span>Показать свой стрим</span></button>` : '');
+    const hasCamera = Boolean(cameraStreamFor(participant));
     return `
-      <article class="voice-card ${participant.speaking && !isMuted ? 'speaking' : ''} ${isMuted ? 'is-muted' : ''} ${self ? 'is-self' : ''}" data-profile-peer="${escapeHtml(participant.id)}">
+      <article class="voice-card ${participant.speaking && !isMuted ? 'speaking' : ''} ${isMuted ? 'is-muted' : ''} ${self ? 'is-self' : ''} ${hasCamera ? 'has-camera' : ''}" data-profile-peer="${escapeHtml(participant.id)}">
+        ${hasCamera ? `<div data-cam-slot="${escapeHtml(participant.id)}"></div>` : ''}
         <div class="voice-card-glow" style="${avatarInlineStyle(participant.avatarId, participant.name, participant.avatarData)}"></div>
         <div class="voice-card-top">
           ${role === 'owner' ? `<span class="tile-chip owner" title="Владелец">${ICON.crown}</span>` : role === 'admin' ? `<span class="tile-chip admin" title="Администратор">${ICON.shield}</span>` : ''}
@@ -4840,6 +5230,7 @@ function renderVoiceGrid() {
       </article>`;
   }).join('');
 
+  mountCameraVideos();
   els.voiceGrid.querySelectorAll('[data-watch-stream-peer]').forEach(button => {
     button.addEventListener('click', () => resumeWatchingStream(button.dataset.watchStreamPeer));
   });
@@ -4944,11 +5335,22 @@ function renderScreenGrid() {
     const audioButton = tile.querySelector('[data-screen-action="mute-stream"]');
     const volumeInput = tile.querySelector('[data-stream-volume]');
     const volumeOutput = tile.querySelector('.screen-volume-control output');
-    audioButton.disabled = isSelf || !hasAudio;
-    volumeInput.disabled = isSelf || !hasAudio;
-    audioButton.innerHTML = !hasAudio ? ICON.volNone : streamMuted ? ICON.volOff : ICON.vol;
-    tile.classList.toggle('no-audio', !hasAudio || isSelf);
-    audioButton.title = !hasAudio ? 'В этом стриме нет звука' : streamMuted ? 'Включить звук стрима' : 'Выключить звук стрима';
+    if (isSelf) {
+      const sending = hasAudio && screenStream.getAudioTracks().some(track => track.enabled);
+      audioButton.disabled = false;
+      audioButton.innerHTML = sending ? ICON.vol : ICON.volOff;
+      audioButton.title = sending ? 'Выключить звук трансляции для зрителей' : 'Включить звук трансляции';
+      audioButton.classList.toggle('is-off', !sending);
+      volumeInput.disabled = true;
+      tile.classList.add('no-audio');
+    } else {
+      audioButton.disabled = !hasAudio;
+      volumeInput.disabled = !hasAudio;
+      audioButton.innerHTML = !hasAudio ? ICON.volNone : streamMuted ? ICON.volOff : ICON.vol;
+      audioButton.classList.toggle('is-off', hasAudio && streamMuted);
+      tile.classList.toggle('no-audio', !hasAudio);
+    }
+    if (!isSelf) audioButton.title = !hasAudio ? 'В этом стриме нет звука' : streamMuted ? 'Включить звук стрима' : 'Выключить звук стрима';
     volumeInput.value = String(streamVolume);
     volumeOutput.textContent = hasAudio && !isSelf ? `${streamVolume}%` : '—';
 
@@ -4962,11 +5364,14 @@ async function handleScreenGridClick(event) {
   const button = event.target.closest('[data-screen-action]');
   if (!button) return;
   const tile = button.closest('.screen-tile');
-  const peerId = tile?.dataset.participantId;
+  await runScreenAction(button.dataset.screenAction, tile?.dataset.participantId);
+}
+
+async function runScreenAction(action, peerId) {
+  const tile = peerId ? els.screenGrid.querySelector(`.screen-tile[data-participant-id="${cssEscape(peerId)}"]`) : null;
   const video = tile?.querySelector('video');
   if (!tile || !peerId || !video) return;
 
-  const action = button.dataset.screenAction;
   if (action === 'fullscreen') {
     try {
       if (fullscreenScreenPeerId === peerId) await exitStreamFullscreen();
@@ -5006,6 +5411,10 @@ async function handleScreenGridClick(event) {
     } catch (error) { toast(`PiP не открылся: ${error.message}`, 'error'); }
     return;
   }
+  if (action === 'mute-stream' && peerId === socket?.id) {
+    await toggleOwnStreamAudio();
+    return;
+  }
   if (action === 'mute-stream' && peerId !== socket?.id) {
     if (mutedScreenPeers.has(peerId)) mutedScreenPeers.delete(peerId);
     else mutedScreenPeers.add(peerId);
@@ -5026,6 +5435,166 @@ function handleScreenGridInput(event) {
   if (output) output.textContent = `${value}%`;
 }
 
+// ---------------------------------------------------------------- stream menu
+// Right click on a stream: a Discord-style menu. Own stream = every stream
+// setting (quality, audio, source); someone else's = volume and view options.
+let streamMenuPeerId = null;
+const STREAM_MENU_RES = [['720p', '720p'], ['1080p', '1080p'], ['1440p', '2K · 1440p'], ['2160p', '4K · 2160p'], ['source', 'Как у источника']];
+const STREAM_MENU_FPS = [[30, '30 FPS'], [60, '60 FPS']];
+const STREAM_MENU_BITRATE = [[4, '4 Мбит/с — экономно'], [8, '8 Мбит/с'], [12, '12 Мбит/с — 1080p'], [20, '20 Мбит/с — 2K'], [30, '30 Мбит/с — максимум']];
+
+function streamMenuItem(action, icon, label, extra = '', cls = '') {
+  return `<button type="button" class="ctx-item ${cls}" data-sm="${action}">${icon || '<i class="ctx-ico"></i>'}<span>${label}</span>${extra}</button>`;
+}
+function streamMenuRadio(action, value, label, checked) {
+  return `<button type="button" class="ctx-item ${checked ? 'checked' : ''}" data-sm="${action}" data-value="${escapeHtml(String(value))}"><i class="ctx-radio"></i><span>${escapeHtml(label)}</span></button>`;
+}
+function streamMenuSub(icon, label, value, inner, id = '') {
+  return `<div class="ctx-sub"${id ? ` id="${id}"` : ''}><button type="button" class="ctx-item">${icon}<span>${label}</span><em>${escapeHtml(value)}</em><i class="ctx-arrow"></i></button><div class="ctx-flyout">${inner}</div></div>`;
+}
+const streamMenuToggle = on => `<i class="ctx-switch ${on ? 'on' : ''}"></i>`;
+
+function buildStreamMenu(peerId) {
+  const isSelf = peerId === socket?.id;
+  const tile = els.screenGrid.querySelector(`.screen-tile[data-participant-id="${cssEscape(peerId)}"]`);
+  const quality = tile?.querySelector('.screen-quality')?.textContent || '';
+  const name = isSelf ? 'Твоя трансляция' : (participants.find(p => p.id === peerId)?.name || 'Трансляция');
+  const head = `<div class="ctx-head"><span class="live-pill"><span class="live-dot"></span>LIVE</span><div><strong>${escapeHtml(name)}</strong><span>${escapeHtml(quality)}</span></div></div>`;
+  if (!isSelf) {
+    const muted = mutedScreenPeers.has(peerId);
+    const volume = getStreamVolumePercent(peerId);
+    const hasAudio = Boolean(getIncomingScreen(peerId)?.remoteStream?.getAudioTracks?.().length);
+    return head
+      + (hasAudio ? `<label class="ctx-volume">${ICON.vol}<input type="range" min="0" max="100" step="5" value="${volume}" data-sm-volume /><output>${volume}%</output></label>`
+        + streamMenuItem('mute', muted ? ICON.volOff : ICON.vol, 'Звук стрима', streamMenuToggle(!muted)) : streamMenuItem('noop', ICON.volNone, 'В стриме нет звука', '', 'disabled'))
+      + '<div class="ctx-sep"></div>'
+      + streamMenuItem('focus', ICON.focus, focusedScreenPeerId === peerId ? 'Вернуть общий вид' : 'Фокус на стриме')
+      + streamMenuItem('pip', ICON.pip, 'Картинка в картинке')
+      + streamMenuItem('fullscreen', ICON.full, 'Полный экран', '<kbd>2×клик</kbd>')
+      + '<div class="ctx-sep"></div>'
+      + streamMenuItem('stop-watching', ICON.eyeOff, 'Перестать смотреть', '', 'danger');
+  }
+  const sending = Boolean(screenStream?.getAudioTracks().some(track => track.enabled));
+  const audioSource = screenAudioApp === '__system__' ? 'весь звук' : screenAudioApp || 'приложения';
+  const resLabel = (STREAM_MENU_RES.find(([v]) => v === screenResolution) || [, screenResolution])[1];
+  const sourceItems = streamMenuRadio('audio-source', '', 'Звук приложений (без микрофона)', !screenAudioApp)
+    + streamMenuRadio('audio-source', '__system__', 'Весь звук системы', screenAudioApp === '__system__')
+    + (screenAudioApp && screenAudioApp !== '__system__' ? streamMenuRadio('audio-source', screenAudioApp, `Только ${screenAudioApp}`, true) : '')
+    + '<div class="ctx-sep"></div><div class="ctx-note" data-sm-apps>Ищу приложения со звуком…</div>';
+  return head
+    + streamMenuItem('audio', sending ? ICON.vol : ICON.volOff, 'Звук трансляции', streamMenuToggle(sending))
+    + (currentScreenSourceType === 'window' ? '' : streamMenuSub(ICON.vol, 'Источник звука', audioSource, sourceItems, 'streamMenuAudioSub'))
+    + '<div class="ctx-sep"></div>'
+    + streamMenuSub(ICON.screen, 'Разрешение', resLabel, STREAM_MENU_RES.map(([v, l]) => streamMenuRadio('res', v, l, screenResolution === v)).join(''))
+    + streamMenuSub(ICON.focus, 'Частота кадров', `${screenFps} FPS`, STREAM_MENU_FPS.map(([v, l]) => streamMenuRadio('fps', v, l, screenFps === v)).join(''))
+    + streamMenuSub(ICON.gear, 'Битрейт', `${screenBitrateMbps} Мбит/с`, STREAM_MENU_BITRATE.map(([v, l]) => streamMenuRadio('bitrate', v, l, screenBitrateMbps === v)).join(''))
+    + streamMenuSub(ICON.gear, 'Если канала мало', screenPriority === 'resolution' ? 'чёткость' : 'плавность',
+        streamMenuRadio('priority', 'fps', 'Держать плавность (FPS)', screenPriority === 'fps') + streamMenuRadio('priority', 'resolution', 'Держать чёткость', screenPriority === 'resolution'))
+    + '<div class="ctx-sep"></div>'
+    + streamMenuItem('switch', ICON.pip, 'Сменить окно или экран')
+    + streamMenuItem('hide-self-preview', ICON.eyeOff, 'Скрыть свой предпросмотр')
+    + streamMenuItem('fullscreen', ICON.full, 'Полный экран')
+    + streamMenuItem('more', ICON.gear, 'Все настройки качества…')
+    + '<div class="ctx-sep"></div>'
+    + streamMenuItem('stop', ICON.screen, 'Остановить трансляцию', '', 'danger');
+}
+
+function openStreamMenu(peerId, x, y) {
+  const menu = els.streamContextMenu;
+  if (!menu || !peerId) return;
+  hideMemberContextMenu();
+  streamMenuPeerId = peerId;
+  menu.innerHTML = buildStreamMenu(peerId);
+  menu.hidden = false;
+  menu.style.visibility = 'hidden';
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 10));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 10));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  menu.classList.toggle('flip', left + rect.width + 240 > window.innerWidth);
+  menu.style.visibility = 'visible';
+  refreshRangeVisuals(menu);
+  if (peerId === socket?.id) fillStreamMenuApps();
+}
+
+async function fillStreamMenuApps() {
+  const slot = els.streamContextMenu?.querySelector('[data-sm-apps]');
+  if (!slot) return;
+  if (!window.desktopApi?.getAudioApps) { slot.textContent = 'Только в приложении PulseWire'; return; }
+  try {
+    const list = await window.desktopApi.getAudioApps();
+    const names = [...new Set((list?.apps || []).map(app => String(app.name)))].filter(n => n !== screenAudioApp).sort((a, b) => a.localeCompare(b)).slice(0, 12);
+    slot.outerHTML = names.length ? names.map(n => streamMenuRadio('audio-source', n, `Только ${n}`, false)).join('') : '<div class="ctx-note">Сейчас ничего не играет</div>';
+  } catch { slot.textContent = 'Список недоступен'; }
+}
+
+function hideStreamMenu() {
+  if (!els.streamContextMenu || els.streamContextMenu.hidden) return;
+  els.streamContextMenu.hidden = true;
+  streamMenuPeerId = null;
+}
+
+function handleScreenGridContextMenu(event) {
+  const tile = event.target.closest('.screen-tile');
+  if (!tile) return;
+  event.preventDefault();
+  openStreamMenu(tile.dataset.participantId, event.clientX, event.clientY);
+}
+
+function handleStreamMenuInput(event) {
+  const input = event.target.closest('[data-sm-volume]');
+  if (!input || !streamMenuPeerId) return;
+  const value = clampNumber(input.value, 100, 0, 100);
+  setStreamVolume(streamMenuPeerId, value);
+  if (mutedScreenPeers.has(streamMenuPeerId) && value > 0) { mutedScreenPeers.delete(streamMenuPeerId); applyScreenVolume(streamMenuPeerId); }
+  const out = input.parentElement?.querySelector('output');
+  if (out) out.textContent = `${value}%`;
+  renderScreenGrid();
+}
+
+async function handleStreamMenuClick(event) {
+  const item = event.target.closest('[data-sm]');
+  if (!item || item.classList.contains('disabled')) return;
+  const peerId = streamMenuPeerId;
+  const action = item.dataset.sm;
+  const value = item.dataset.value;
+  const reopen = () => { if (peerId && els.screenGrid.querySelector(`.screen-tile[data-participant-id="${cssEscape(peerId)}"]`)) { const r = els.streamContextMenu.getBoundingClientRect(); openStreamMenu(peerId, r.left, r.top); } };
+  if (['res', 'fps', 'bitrate'].includes(action)) {
+    if (action === 'res') screenResolution = normalizeScreenResolution(value);
+    if (action === 'fps') screenFps = clampNumber(value, 60, 30, 60);
+    if (action === 'bitrate') screenBitrateMbps = clampNumber(value, 12, 2, 40);
+    persistScreenQuality();
+    queuePersistClientSettings({ screenResolution, screenFps, screenBitrateMbps });
+    syncScreenQualityControls(true);
+    hideStreamMenu();
+    await applyScreenCaptureQuality();
+    toast(`Стрим: ${screenResolution === 'source' ? 'как у источника' : screenResolution} · ${screenFps} FPS · ${screenBitrateMbps} Мбит/с`);
+    return;
+  }
+  if (action === 'priority') { hideStreamMenu(); await setScreenPriority(value); toast(value === 'resolution' ? 'При нехватке канала держим чёткость' : 'При нехватке канала держим плавность', 'muted'); return; }
+  if (action === 'audio') { await toggleOwnStreamAudio(); reopen(); return; }
+  if (action === 'audio-source') {
+    screenAudioApp = String(value || '').slice(0, 64);
+    localStorage.setItem('p2p-screen-audio-app', screenAudioApp);
+    queuePersistClientSettings({ screenAudioApp });
+    if (els.screenAudioAppSelect) refreshAudioApps().catch(() => {});
+    hideStreamMenu();
+    if (screenStream && currentScreenSourceType !== 'window') {
+      try { await replaceLiveScreenAudio(true); } catch (error) { toast(`Звук не переключился: ${error.message}`, 'error'); }
+      renderScreenGrid();
+    }
+    toast(screenAudioApp === '__system__' ? 'Звук трансляции: весь звук системы' : screenAudioApp ? `Звук трансляции: только ${screenAudioApp}` : 'Звук трансляции: звук приложений', 'muted');
+    return;
+  }
+  hideStreamMenu();
+  if (action === 'mute') { await runScreenAction('mute-stream', peerId); return; }
+  if (action === 'switch') { await openScreenPicker('switch'); return; }
+  if (action === 'more') { openLiveStreamSettings(); return; }
+  if (action === 'stop') { await stopScreenShare(); return; }
+  await runScreenAction(action, peerId);
+}
+
 function handleScreenGridDoubleClick(event) {
   if (event.target.closest('.screen-toolbar')) return;
   const tile = event.target.closest('.screen-tile');
@@ -5041,6 +5610,11 @@ function renderControls() {
   els.muteButton.disabled = !joined || serverMuted;
   els.deafenButton.disabled = !joined;
   els.screenButton.disabled = !joined;
+  if (els.cameraButton) {
+    els.cameraButton.disabled = !joined;
+    els.cameraButton.classList.toggle('active', cameraOn);
+    els.cameraButton.title = cameraOn ? 'Выключить камеру' : 'Включить камеру';
+  }
   els.leaveButton.disabled = !joined;
 
   els.muteButton.classList.toggle('active-off', muted || serverMuted);
@@ -5249,6 +5823,7 @@ function hideModal(id) {
   const active = document.activeElement;
   if (active && modal.contains(active) && typeof active.blur === 'function') active.blur();
   modal.classList.remove('visible');
+  if (id === 'settingsModal' && settingsActiveTab === 'camera') stopCameraPreview();
   modal.inert = true;
   modal.setAttribute('aria-hidden', 'true');
   if (id === 'ownerTakeoverModal') {
@@ -5425,6 +6000,17 @@ function updateRangeVisual(input) {
   const pct = max === min ? 0 : Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
   input.style.setProperty('--range-progress', `${pct}%`);
 }
+// Sliders set from code (settings load, presets) never fire 'input', so the
+// filled part stayed at the old value. Hook the value setter once for all.
+(() => {
+  const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  if (!desc?.set) return;
+  Object.defineProperty(HTMLInputElement.prototype, 'value', {
+    ...desc,
+    set(next) { desc.set.call(this, next); if (this.type === 'range') updateRangeVisual(this); }
+  });
+})();
+
 function refreshRangeVisuals(root = document) {
   root.querySelectorAll?.('input[type="range"]').forEach(updateRangeVisual);
 }

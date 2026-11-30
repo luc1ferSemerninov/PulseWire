@@ -11,6 +11,8 @@ PulseWire 3.x is written in Rust and uses the following major open-source compon
 - **RNNoise** (BSD-3-Clause, Xiph.Org / Jean-Marc Valin) via **@shiguredo/rnnoise-wasm** (Apache-2.0) and **@sapphi-red/web-noise-suppressor** 0.3.5 (MIT) — neural microphone noise suppression, `public/vendor/rnnoise/`.
 - **webrtc-rs `webrtc`** 0.13 (MIT / Apache-2.0) — the screen-share SFU inside the host.
 - UI sounds in `public/sounds/` (except `nastina-meow-*`) are synthesized by `scripts/gen-sounds.mjs` (part of PulseWire).
+- Cat meows `public/sounds/nastina-meow-1..4.wav` are cut from "Weibliche Britisch Kurzhaar will Futter C1277 MIAUEN.wav" by PantheraLeo1359531, Wikimedia Commons, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) — trimmed, faded and normalized.
+- Cat meow `public/sounds/nastina-meow-5.wav` is cut from "Meow of a Siamese cat - freemaster2.wav" (freesound.org user freemaster2), Wikimedia Commons, CC0.
 
 - **Onest** font (SIL Open Font License 1.1, The Onest Project Authors) — UI typeface, `public/fonts/onest/` (license: `OFL.txt` there).
 
