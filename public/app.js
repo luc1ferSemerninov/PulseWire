@@ -412,7 +412,9 @@ async function init() {
   setBootSplashText('Загружаю профиль и настройки…', 18);
   await hydratePersistentSettings();
   setBootSplashText(displayName ? `Профиль ${displayName} загружен` : 'Профиль ещё не настроен', 46);
-  await new Promise(resolve => requestAnimationFrame(() => resolve()));
+  // rAF never fires while the window is hidden (started minimized / to tray):
+  // fall back to a timer so startup can't hang on the splash screen.
+  await new Promise(resolve => { requestAnimationFrame(() => resolve()); setTimeout(resolve, 100); });
   setBootSplashText('Готовлю интерфейс…', 62);
   applyTheme(currentTheme, false);
   bindUi();
@@ -4639,6 +4641,7 @@ async function updateStats() {
 
 function renderRoom() {
   updateSelfIdentity();
+  renderRooms();
   renderTopbar();
   renderMembers();
   renderVoiceGrid();
@@ -4653,7 +4656,7 @@ function renderRoom() {
 function renderTopbar() {
   if (!currentRoom) {
     els.roomTitle.textContent = 'Не в комнате';
-    els.roomSubtitle.textContent = 'Выбери комнату слева или создай новую';
+    els.roomSubtitle.textContent = '';
     els.roomBadge.textContent = 'VC';
     els.connectionSummary.textContent = 'Ожидание';
     if (els.roomTransportButton) els.roomTransportButton.hidden = true;
@@ -4668,7 +4671,7 @@ function renderTopbar() {
   els.roomTitle.textContent = currentRoom.name;
   const transportFlag = currentRoomMediaMode() === 'auto' ? '⇄ AUTO' : currentRoomMediaMode() === 'p2p' ? '↔ P2P' : '⇆ relay';
   const roomFlags = [currentRoom.persistent ? '◆ постоянная' : 'временная', currentRoom.isPrivate ? '🔒 пароль' : '', currentRoom.locked ? '⛔ вход закрыт' : '', transportFlag].filter(Boolean).join(' · ');
-  els.roomSubtitle.textContent = `${participants.length}/${currentRoom.maxParticipants || config.maxRoomSize || 8} участников${roomFlags ? ` · ${roomFlags}` : ''}`;
+  els.roomSubtitle.textContent = `${participants.length} в голосе${roomFlags ? ` · ${roomFlags}` : ''}`;
   els.roomBadge.textContent = initials(currentRoom.name).slice(0, 2);
   const connected = [...peers.values()].filter(peer => peer.pc.connectionState === 'connected').length;
   const totalOthers = Math.max(0, participants.length - 1);
@@ -4996,6 +4999,8 @@ function renderControls() {
   els.deafenButton.setAttribute('aria-label', deafenTitle);
   els.screenButton.title = screenTitle;
   els.screenButton.setAttribute('aria-label', screenTitle);
+  const screenLabel = els.screenButton.querySelector('.btn-label');
+  if (screenLabel) screenLabel.textContent = screenStream ? 'Остановить показ' : 'Показать экран';
 }
 
 function renderQuality() {
@@ -5022,12 +5027,30 @@ function renderRooms() {
     return;
   }
 
-  els.roomList.innerHTML = publicRooms.map(room => `
-    <button class="room-item ${currentRoom?.id === room.id ? 'active' : ''} ${room.locked ? 'locked' : ''} ${room.persistent ? 'persistent-room' : 'temporary-room'}" data-room-id="${escapeHtml(room.id)}">
-      <span class="room-item-icon">${room.isPrivate ? '🔒' : room.locked ? '⛔' : room.persistent ? '◆' : escapeHtml(initials(room.name).slice(0, 2))}</span>
-      <span class="room-item-main"><strong>${escapeHtml(room.name)}</strong><em><span class="room-flags">${room.persistent ? '◆' : ''}${room.isPrivate ? '🔒' : ''}${room.locked ? '⛔' : ''}</span>${room.locked ? 'Вход закрыт' : room.isPrivate ? 'По паролю' : room.persistent ? 'Постоянная комната' : 'Временная комната'} · ${normalizeRoomMediaMode(room.mediaMode) === 'auto' ? 'AUTO' : normalizeRoomMediaMode(room.mediaMode) === 'p2p' ? 'P2P' : 'relay'}</em></span>
-      <span class="room-count">${room.participants}/${room.maxParticipants}</span>
-    </button>`).join('');
+  const speakerIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>';
+  const lockIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+  const micOffIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M9 9v3a3 3 0 0 0 5 2.2M15 9.3V5a3 3 0 0 0-5.7-1.3M19 11a7 7 0 0 1-1.2 3.9M5 11a7 7 0 0 0 10.7 5.9M12 18v3"/></svg>';
+  els.roomList.innerHTML = publicRooms.map(room => {
+    const active = currentRoom?.id === room.id;
+    const sub = room.locked ? 'Вход закрыт' : room.isPrivate ? 'По паролю' : room.persistent ? '' : 'Временная';
+    // Concept B: the room you are in lists its people right under it, Discord-style.
+    const members = active ? participants.map(p => `
+        <button type="button" class="room-member ${p.speaking ? 'speaking' : ''}" data-profile-peer="${escapeHtml(p.id)}" title="${escapeHtml(p.name)}">
+          <span class="room-member-avatar ${avatarExtraClass(p.avatarId)}" style="${avatarInlineStyle(p.avatarId, p.name, p.avatarData)}">${avatarContent(p.avatarId, p.name)}</span>
+          <span class="room-member-name">${escapeHtml(p.name)}${p.id === socket?.id ? ' <em>вы</em>' : ''}</span>
+          ${p.muted || p.serverMuted ? `<span class="room-member-flag" title="Микрофон выключен">${micOffIcon}</span>` : ''}
+          ${p.screenSharing ? '<span class="live-badge">LIVE</span>' : ''}
+        </button>`).join('') : '';
+    return `
+    <div class="room-group ${active ? 'active' : ''}">
+      <button class="room-item ${active ? 'active' : ''} ${room.locked ? 'locked' : ''} ${room.persistent ? 'persistent-room' : 'temporary-room'}" data-room-id="${escapeHtml(room.id)}">
+        <span class="room-item-icon">${room.isPrivate || room.locked ? lockIcon : speakerIcon}</span>
+        <span class="room-item-main"><strong>${escapeHtml(room.name)}</strong>${sub ? `<em>${sub}</em>` : ''}</span>
+        <span class="room-count">${room.participants ? `${room.participants}/${room.maxParticipants}` : ''}</span>
+      </button>
+      ${members ? `<div class="room-members">${members}</div>` : ''}
+    </div>`;
+  }).join('');
 
   els.roomList.querySelectorAll('.room-item').forEach(button => {
     button.addEventListener('click', () => joinRoomById(button.dataset.roomId));

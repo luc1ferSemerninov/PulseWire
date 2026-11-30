@@ -12,4 +12,6 @@ PulseWire 3.x is written in Rust and uses the following major open-source compon
 - **webrtc-rs `webrtc`** 0.13 (MIT / Apache-2.0) — the screen-share SFU inside the host.
 - UI sounds in `public/sounds/` (except `nastina-meow-*`) are synthesized by `scripts/gen-sounds.mjs` (part of PulseWire).
 
+- **Onest** font (SIL Open Font License 1.1, The Onest Project Authors) — UI typeface, `public/fonts/onest/` (license: `OFL.txt` there).
+
 Full dependency list: `cargo tree` or `Cargo.lock`.
