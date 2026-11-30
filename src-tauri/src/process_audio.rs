@@ -37,6 +37,8 @@ pub enum Target {
     Window(isize),
     /// Capture everything except this process tree.
     ExcludeProcess(u32),
+    /// Capture only this process tree (an app picked from the audio-apps list).
+    Process(u32),
 }
 
 pub struct Ready {
@@ -151,6 +153,7 @@ mod imp {
     pub fn start(target: Target, mut sink: PcmSink, on_error: Box<dyn FnOnce(String) + Send>) -> Result<(Capture, Ready), String> {
         let (pid, include) = match target {
             Target::ExcludeProcess(pid) => (pid, false),
+            Target::Process(pid) => (pid, true),
             Target::Window(hwnd) => {
                 let mut pid = 0u32;
                 let ok = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid)) };

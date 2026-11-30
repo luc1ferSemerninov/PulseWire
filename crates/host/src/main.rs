@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Parser, Debug)]
-#[command(name = "pulsewire-host", version, about = "PulseWire host: signalling + rooms + chat + Artillery + embedded TURN")]
+#[command(name = "pulsewire-host", version, about = "PulseWire host: signalling, rooms, chat, screen-share SFU and embedded TURN")]
 struct Args {
     /// Address to bind the signalling server to.
     #[arg(long, default_value = "0.0.0.0", env = "PULSEWIRE_BIND")]
@@ -47,6 +47,9 @@ struct Args {
     /// First UDP port of the screen-share SFU range (100 ports; streamer -> host -> viewers). 0 disables it.
     #[arg(long, default_value_t = pulsewire_core::sfu::DEFAULT_SFU_PORT)]
     sfu_port: u16,
+    /// Route of new rooms: relay (all voice and video through this host), auto (P2P + TURN fallback) or p2p.
+    #[arg(long, default_value = "relay", value_parser = ["relay", "auto", "p2p"])]
+    media_mode: String,
 }
 
 #[tokio::main]
@@ -68,6 +71,7 @@ async fn main() -> anyhow::Result<()> {
         update_dir: update_dir.map(|d| Arc::new(move || Some(d.clone())) as _),
         owner_takeover_password: args.owner_password,
         sfu_port: args.sfu_port,
+        default_media_mode: match args.media_mode.as_str() { "auto" => "auto", "p2p" => "p2p", _ => "relay" },
     };
     let host = LocalHost::new(opts);
     let status = host.start().await.map_err(anyhow::Error::msg)?;

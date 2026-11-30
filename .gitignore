@@ -8,3 +8,4 @@ src-tauri/icons/source.png
 *.exe.old
 .DS_Store
 Thumbs.db
+src-tauri/target/

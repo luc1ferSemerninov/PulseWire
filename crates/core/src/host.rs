@@ -25,6 +25,8 @@ pub struct HostOptions {
     pub owner_takeover_password: Option<String>,
     /// Screen-share SFU on one UDP port (0 = disabled).
     pub sfu_port: u16,
+    /// Route new rooms start with: "relay" | "auto" | "p2p".
+    pub default_media_mode: &'static str,
 }
 
 impl Default for HostOptions {
@@ -41,6 +43,7 @@ impl Default for HostOptions {
             update_dir: None,
             owner_takeover_password: None,
             sfu_port: DEFAULT_SFU_PORT,
+            default_media_mode: "relay",
         }
     }
 }
@@ -142,6 +145,7 @@ impl LocalHost {
         if let Some(p) = &self.opts.owner_takeover_password {
             cfg.owner_takeover_password = p.clone();
         }
+        cfg.default_media_mode = self.opts.default_media_mode;
         if self.opts.sfu_port != 0 {
             let nat: Vec<IpAddr> = self.opts.turn.external_ip.into_iter().collect();
             match Sfu::new(self.opts.sfu_port, nat).await {

@@ -1,6 +1,7 @@
 ﻿//! PulseWire desktop (Tauri v2). Replaces the Electron main process.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio_apps;
 mod process_audio;
 mod settings;
 mod sources;
@@ -191,12 +192,16 @@ fn schedule_auto_update(shared: &Arc<Shared>, explicit: String, delay: Duration,
 fn start_process_audio(shared: &Arc<Shared>, source_id: &str) -> Result<Value, String> {
     let source_type = if source_id.starts_with("screen:") {
         "screen"
+    } else if source_id.starts_with("app:") {
+        "app"
     } else if source_id.starts_with("window:") {
         "window"
     } else {
         return Err("Неизвестный тип источника для audio capture".into());
     };
-    let target = if source_type == "window" {
+    let target = if source_type == "app" {
+        process_audio::Target::Process(source_id[4..].parse::<u32>().map_err(|_| "Некорректный PID приложения".to_string())?)
+    } else if source_type == "window" {
         process_audio::Target::Window(sources::hwnd_from_source_id(source_id).ok_or("Не удалось определить HWND выбранного окна")?)
     } else {
         // Whole screen: system audio EXCEPT PulseWire's own process tree (WebView2 included).
@@ -242,6 +247,7 @@ pub async fn dispatch(shared: Arc<Shared>, command: &str, arg: Value) -> Result<
         "host-start" => shared.host.start().await,
         "settings-get" => Ok(Value::Object(shared.settings.read().await)),
         "settings-set" => shared.settings.write(&arg).await.map(Value::Object).map_err(|e| e.to_string()),
+        "audio-apps" => Ok(tauri::async_runtime::spawn_blocking(audio_apps::list).await.map_err(|e| e.to_string())?),
         "get-sources" => Ok(Value::Array(tauri::async_runtime::spawn_blocking(sources::list).await.map_err(|e| e.to_string())?)),
         "select-source" => {
             let id = arg.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -253,7 +259,7 @@ pub async fn dispatch(shared: Arc<Shared>, command: &str, arg: Value) -> Result<
         }
         "process-audio-start" => {
             let source_id = arg.get("sourceId").and_then(Value::as_str).unwrap_or("").to_string();
-            if !source_id.starts_with("window:") && !source_id.starts_with("screen:") {
+            if !source_id.starts_with("window:") && !source_id.starts_with("screen:") && !source_id.starts_with("app:") {
                 return Err("Некорректный источник audio capture".into());
             }
             let me = shared.clone();

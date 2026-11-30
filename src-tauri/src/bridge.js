@@ -67,6 +67,7 @@
     getSettings: () => call('settings-get'),
     setSettings: patch => call('settings-set', patch),
     getScreenSources: () => call('get-sources'),
+    getAudioApps: () => call('audio-apps'),
     selectScreenSource: selection => call('select-source', selection),
     startProcessAudio: payload => call('process-audio-start', payload),
     stopProcessAudio: sessionId => call('process-audio-stop', String(sessionId || '')),

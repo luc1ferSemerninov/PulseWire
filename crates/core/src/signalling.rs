@@ -4,7 +4,6 @@
 //! shape, error string and moderation rule is preserved so the existing UI and
 //! older clients keep working against a Rust host.
 
-use crate::game::{create_game_session, GameSession, Participant};
 use crate::sfu::{Sfu, SFU_PEER_ID};
 use crate::util::{collapse_ws, now_ms, random_bytes, base64url, take_chars};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -22,7 +21,6 @@ use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio_util::sync::CancellationToken;
@@ -47,6 +45,9 @@ pub struct SignallingConfig {
     pub owner_takeover_password: String,
     /// Screen-share SFU: streams go streamer -> host -> viewers instead of a mesh.
     pub sfu: Option<Arc<Sfu>>,
+    /// Route new rooms start with: "relay" (everything through this host),
+    /// "auto" (P2P with TURN fallback) or "p2p".
+    pub default_media_mode: &'static str,
 }
 
 impl Default for SignallingConfig {
@@ -61,6 +62,7 @@ impl Default for SignallingConfig {
             update_only: false,
             owner_takeover_password: std::env::var("PULSEWIRE_OWNER_TAKEOVER_PASSWORD").unwrap_or_else(|_| DEFAULT_OWNER_TAKEOVER_PASSWORD.to_string()),
             sfu: None,
+            default_media_mode: "relay",
         }
     }
 }
@@ -214,14 +216,12 @@ struct Room {
     password: Option<([u8; 16], [u8; 32])>,
     messages: VecDeque<Value>,
     persistent: bool,
-    game: Option<GameSession>,
     media_mode: &'static str,
-    bot_timer: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Room {
     fn new(id: String, name: String, persistent: bool) -> Self {
-        Room { id, name, owner_id: None, admins: vec![], created_at: now_ms(), members: vec![], locked: false, password: None, messages: VecDeque::new(), persistent, game: None, media_mode: "auto", bot_timer: None }
+        Room { id, name, owner_id: None, admins: vec![], created_at: now_ms(), members: vec![], locked: false, password: None, messages: VecDeque::new(), persistent, media_mode: "relay" }
     }
     fn role_of(&self, cid: &str) -> &'static str {
         if self.owner_id.as_deref() == Some(cid) {
@@ -255,11 +255,6 @@ impl Room {
             return false;
         }
         password_digest(&p, salt).ct_eq(hash).into()
-    }
-    fn clear_bot_timer(&mut self) {
-        if let Some(t) = self.bot_timer.take() {
-            t.abort();
-        }
     }
 }
 
@@ -296,7 +291,9 @@ impl SignallingServer {
         let mut rooms = IndexMap::new();
         for name in &persistent_names {
             let id = persistent_room_id(name);
-            rooms.insert(id.clone(), Room::new(id, name.clone(), true));
+            let mut room = Room::new(id.clone(), name.clone(), true);
+            room.media_mode = cfg.default_media_mode;
+            rooms.insert(id, room);
         }
         let sfu = cfg.sfu.clone();
         let server = Arc::new(SignallingServer { cfg, room_limit, persistent_names, hub: Mutex::new(Hub { rooms, clients: HashMap::new() }), shutdown: CancellationToken::new(), started: Mutex::new(false) });
@@ -352,9 +349,6 @@ impl SignallingServer {
     pub fn stop(&self) {
         self.shutdown.cancel();
         let mut hub = self.hub.lock().unwrap();
-        for room in hub.rooms.values_mut() {
-            room.clear_bot_timer();
-        }
         hub.clients.clear();
         *self.started.lock().unwrap() = false;
     }
@@ -406,7 +400,7 @@ impl Hub {
         json!({
             "id": room.id, "name": room.name, "createdAt": room.created_at, "ownerId": room.owner_id, "admins": room.admins, "locked": room.locked,
             "isPrivate": room.password.is_some(), "maxParticipants": limit, "persistent": room.persistent, "mediaMode": room.media_mode,
-            "game": room.game.as_ref().map(|g| g.summary()), "participants": participants
+            "participants": participants
         })
     }
     fn public_rooms(&self, limit: usize) -> Value {
@@ -445,16 +439,6 @@ impl SignallingServer {
             hub.broadcast("rooms-updated", hub.public_rooms(self.room_limit));
         }
     }
-    fn send_game_state(&self, hub: &Hub, room_id: &str, cid: &str) {
-        let view = hub.rooms.get(room_id).and_then(|r| r.game.as_ref()).map(|g| g.view(cid)).unwrap_or(Value::Null);
-        hub.send(cid, "game-state", view);
-    }
-    fn emit_game_state(&self, hub: &Hub, room_id: &str) {
-        for m in hub.members(room_id) {
-            self.send_game_state(hub, room_id, &m);
-        }
-        self.emit_room_state(hub, room_id, false);
-    }
     fn append_chat(&self, hub: &mut Hub, room_id: &str, message: Value) {
         if let Some(room) = hub.rooms.get_mut(room_id) {
             room.messages.push_back(message.clone());
@@ -471,35 +455,6 @@ impl SignallingServer {
         self.append_chat(hub, room_id, message);
     }
 
-    fn schedule_game_bot(self: &Arc<Self>, hub: &mut Hub, room_id: &str) {
-        let Some(room) = hub.rooms.get_mut(room_id) else { return };
-        room.clear_bot_timer();
-        let Some(game) = room.game.as_ref() else { return };
-        if game.kind != "artillery" {
-            return;
-        }
-        let Some(bot_id) = game.current_bot() else { return };
-        let game_id = game.id.clone();
-        let me = self.clone();
-        let rid = room_id.to_string();
-        room.bot_timer = Some(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(1700)).await;
-            let mut hub = me.hub.lock().unwrap();
-            let Some(room) = hub.rooms.get_mut(&rid) else { return };
-            room.bot_timer = None;
-            let Some(game) = room.game.as_mut() else { return };
-            if game.id != game_id || game.current_bot().as_deref() != Some(bot_id.as_str()) {
-                return;
-            }
-            if let Err(e) = game.run_automated_turn() {
-                tracing::warn!("Artillery bot turn failed: {e}");
-                game.handle_player_leave(&bot_id);
-            }
-            me.emit_game_state(&hub, &rid);
-            me.schedule_game_bot(&mut hub, &rid);
-        }));
-    }
-
     fn leave_current_room(self: &Arc<Self>, hub: &mut Hub, cid: &str, notify: bool, reason: &str) {
         if let Some(sfu) = &self.cfg.sfu {
             sfu.client_left(cid);
@@ -513,9 +468,6 @@ impl SignallingServer {
         }
         {
             let room = hub.rooms.get_mut(&room_id).unwrap();
-            if let Some(g) = room.game.as_mut() {
-                g.handle_player_leave(cid);
-            }
             room.members.retain(|m| m != cid);
             room.admins.retain(|m| m != cid);
         }
@@ -547,16 +499,11 @@ impl SignallingServer {
                 room.admins.clear();
                 room.locked = false;
                 room.password = None;
-                room.media_mode = "auto";
-                room.clear_bot_timer();
-                room.game = None;
-            } else if let Some(mut room) = hub.rooms.shift_remove(&room_id) {
-                room.clear_bot_timer();
+                room.media_mode = self.cfg.default_media_mode;
+            } else {
+                hub.rooms.shift_remove(&room_id);
             }
             hub.broadcast("rooms-updated", hub.public_rooms(self.room_limit));
-        } else if hub.rooms[&room_id].game.is_some() {
-            self.emit_game_state(hub, &room_id);
-            self.schedule_game_bot(hub, &room_id);
         } else {
             self.emit_room_state(hub, &room_id, true);
         }
@@ -575,7 +522,6 @@ impl SignallingServer {
             if !creating && current_room.as_deref() == Some(room_id.as_str()) {
                 let msgs: Vec<Value> = existing.messages.iter().cloned().collect();
                 hub.send(cid, "room-joined", json!({"room": hub.room_snapshot(&room_id, self.room_limit), "peers": [], "chatHistory": msgs}));
-                self.send_game_state(hub, &room_id, cid);
                 return;
             }
             if creating {
@@ -613,6 +559,7 @@ impl SignallingServer {
         }
         if !hub.rooms.contains_key(&room_id) {
             let mut room = Room::new(room_id.clone(), requested_name, false);
+            room.media_mode = self.cfg.default_media_mode;
             room.owner_id = Some(cid.to_string());
             if truthy(payload.get("isPrivate")) || truthy(payload.get("password")) {
                 let password = normalize_password(&s(payload.get("password")));
@@ -640,7 +587,6 @@ impl SignallingServer {
         self.system_message(hub, &room_id, format!("{display_name} вошёл в комнату"), "join");
         let msgs: Vec<Value> = hub.rooms[&room_id].messages.iter().cloned().collect();
         hub.send(cid, "room-joined", json!({"room": hub.room_snapshot(&room_id, self.room_limit), "peers": peers, "chatHistory": msgs}));
-        self.send_game_state(hub, &room_id, cid);
         let me_participant = hub.participant(cid, hub.rooms.get(&room_id));
         for m in hub.members(&room_id) {
             if m != cid {
@@ -779,9 +725,7 @@ impl SignallingServer {
                         c.server_muted = false;
                     }
                 }
-                if let Some(mut r) = hub.rooms.shift_remove(&room_id) {
-                    r.clear_bot_timer();
-                }
+                hub.rooms.shift_remove(&room_id);
                 return hub.broadcast("rooms-updated", hub.public_rooms(self.room_limit));
             }
             _ => {}
@@ -857,19 +801,15 @@ impl SignallingServer {
         }
     }
 
-    fn participants_for_game(hub: &Hub, room_id: &str) -> Vec<Participant> {
-        hub.members(room_id).iter().filter_map(|m| hub.clients.get(m)).map(|c| Participant { id: c.id.clone(), name: c.display_name.clone().unwrap_or_else(|| "Безымянный пользователь".into()) }).collect()
-    }
-
     fn handle_event(self: &Arc<Self>, cid: &str, message: Value) {
         let event = s(message.get("event"));
         let payload = message.get("payload").cloned().unwrap_or(Value::Null);
         let mut guard = self.hub.lock().unwrap();
         let hub = &mut *guard;
         let room_id = hub.clients.get(cid).and_then(|c| c.room_id.clone()).filter(|r| hub.rooms.contains_key(r));
-        let game_err = |hub: &Hub, t: &str| hub.send(cid, "game-error", json!(t));
         match event.as_str() {
             "list-rooms" => hub.send(cid, "rooms-updated", hub.public_rooms(self.room_limit)),
+            "ping" => hub.send(cid, "pong", payload.clone()),
             "create-room" => self.join_room(hub, cid, &payload, true),
             "join-room" => self.join_room(hub, cid, &payload, false),
             "leave-room" => self.leave_current_room(hub, cid, true, "left"),
@@ -946,72 +886,6 @@ impl SignallingServer {
             }
             "rename-room" => self.room_command(hub, cid, &json!({"action": "rename", "name": payload.get("name")})),
             "room-command" => self.room_command(hub, cid, &payload),
-            "game-start" => {
-                let Some(rid) = room_id else { return game_err(hub, "Сначала войди в комнату") };
-                if s(payload.get("type")) != "artillery" {
-                    return game_err(hub, "На этом хосте доступна только Артиллерия");
-                }
-                if hub.rooms[&rid].game.as_ref().map(|g| g.status() != "finished").unwrap_or(false) {
-                    return game_err(hub, "В комнате уже идёт игра");
-                }
-                let participants = Self::participants_for_game(hub, &rid);
-                let options = payload.get("options").cloned().unwrap_or_else(|| json!({}));
-                match create_game_session(&s(payload.get("type")), &participants, &options) {
-                    Ok(game) => {
-                        let title = game.title.clone();
-                        hub.rooms.get_mut(&rid).unwrap().game = Some(game);
-                        let me = hub.display_name(cid);
-                        self.system_message(hub, &rid, format!("{me} запустил игру «{title}»"), "game");
-                        self.emit_game_state(hub, &rid);
-                        self.schedule_game_bot(hub, &rid);
-                    }
-                    Err(e) => game_err(hub, &e),
-                }
-            }
-            "game-action" => {
-                let Some(rid) = room_id.filter(|r| hub.rooms[r].game.is_some()) else { return game_err(hub, "Активной игры нет") };
-                let result = hub.rooms.get_mut(&rid).unwrap().game.as_mut().unwrap().apply_action(cid, &payload);
-                match result {
-                    Ok(()) => {
-                        self.emit_game_state(hub, &rid);
-                        self.schedule_game_bot(hub, &rid);
-                    }
-                    Err(e) => game_err(hub, &e),
-                }
-            }
-            "game-restart" => {
-                let Some(rid) = room_id.filter(|r| hub.rooms[r].game.is_some()) else { return game_err(hub, "Активной игры нет") };
-                let (kind, options) = {
-                    let g = hub.rooms[&rid].game.as_ref().unwrap();
-                    (g.kind.clone(), g.options_json())
-                };
-                let participants = Self::participants_for_game(hub, &rid);
-                match create_game_session(&kind, &participants, &options) {
-                    Ok(game) => {
-                        let title = game.title.clone();
-                        hub.rooms.get_mut(&rid).unwrap().game = Some(game);
-                        let me = hub.display_name(cid);
-                        self.system_message(hub, &rid, format!("{me} начал новую партию «{title}»"), "game");
-                        self.emit_game_state(hub, &rid);
-                        self.schedule_game_bot(hub, &rid);
-                    }
-                    Err(e) => game_err(hub, &e),
-                }
-            }
-            "game-stop" => {
-                let Some(rid) = room_id.filter(|r| hub.rooms[r].game.is_some()) else { return };
-                let room = &hub.rooms[&rid];
-                if room.game.as_ref().unwrap().status() != "finished" && !room.can_moderate(cid) {
-                    return game_err(hub, "Остановить активную игру может владелец или администратор комнаты");
-                }
-                let room = hub.rooms.get_mut(&rid).unwrap();
-                let title = room.game.as_ref().unwrap().title.clone();
-                room.clear_bot_timer();
-                room.game = None;
-                let me = hub.display_name(cid);
-                self.system_message(hub, &rid, format!("{me} закрыл игру «{title}»"), "game");
-                self.emit_game_state(hub, &rid);
-            }
             "chat-message" => {
                 let Some(rid) = room_id else { return };
                 let text = normalize_chat_text(&s(payload.get("text")));
@@ -1098,7 +972,7 @@ async fn config_handler(State(srv): State<Arc<SignallingServer>>, headers: Heade
         json!({
             "iceServers": turn, "p2pIceServers": stun, "iceTransportPolicy": "all", "relayRequired": false, "turnAvailable": turn_available,
             "mediaRoute": if turn.is_empty() { "p2p" } else { "hybrid" }, "updateOnly": srv.cfg.update_only, "legacyUpdateCompatible": true,
-            "roomMediaModeSwitch": true, "defaultRoomMediaMode": "auto", "turnCredentialExpiresAt": null, "maxRoomSize": srv.room_limit,
+            "roomMediaModeSwitch": true, "defaultRoomMediaMode": srv.cfg.default_media_mode, "turnCredentialExpiresAt": null, "maxRoomSize": srv.room_limit,
             "signalPort": srv.cfg.port, "updatesAvailable": updates, "updateVersion": srv.update_version(), "updateManifest": "/update/manifest.json",
             "defaultRooms": srv.persistent_names, "server": "pulsewire-rust",
             "sfu": srv.cfg.sfu.is_some(), "sfuPorts": srv.cfg.sfu.as_ref().map(|s| { let (a, b) = s.port_range(); format!("{a}-{b}") })

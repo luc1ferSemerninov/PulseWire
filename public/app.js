@@ -87,22 +87,43 @@ function migrateV141OutputRouting() {
 }
 migrateV141OutputRouting();
 
-const MIC_GAIN_MAX_PERCENT = 100;
-const MIC_GAIN_CENTER_PERCENT = 50;
+const MIC_GAIN_MAX_PERCENT = 200;
+const MIC_GAIN_CENTER_PERCENT = 100; // 100 % == x1 since 3.5 (was 50 % == x1)
 const NOISE_STRENGTH_MAX_PERCENT = 100;
-const DEFAULT_HOTKEYS = Object.freeze({ mute:'CommandOrControl+Shift+M', deafen:'CommandOrControl+Shift+D', screen:'CommandOrControl+Shift+S', games:'CommandOrControl+Shift+G' });
+const DEFAULT_HOTKEYS = Object.freeze({ mute:'CommandOrControl+Shift+M', deafen:'CommandOrControl+Shift+D', screen:'CommandOrControl+Shift+S' });
 
 const THEMES = [
-  { id: 'default', name: 'Default', note: 'как сейчас', swatches: ['#6d5dfc', '#111827', '#35d59a'] },
-  { id: 'nastina', name: 'Настина', note: 'котокафе · лапки · мяу', swatches: ['#ff78bd', '#2b1425', '#ffd0e8'] },
-  { id: 'hacker', name: 'Hacker Green', note: 'CRT · scanlines · terminal', swatches: ['#21f67a', '#06110a', '#0a2915'] },
-  { id: 'plyush', name: 'Плющеская', note: 'CRT · scanlines · violet terminal', swatches: ['#b76cff', '#0d0617', '#2c1246'] },
-  { id: 'redline', name: 'Redline', note: 'HUD · углы · красные срезы', swatches: ['#ef3340', '#090a0c', '#481117'] },
-  { id: 'neon', name: 'Neon Night', note: 'glass · glow · synthwave', swatches: ['#9a5cff', '#07101b', '#21d9ff'] },
-  { id: 'arctic', name: 'Cyber Ice', note: 'frosted glass · кристаллы', swatches: ['#6bd8ff', '#0a1520', '#b8efff'] },
-  { id: 'fulldark', name: 'Full Dark', note: 'почти чёрная · матовая · без свечения', swatches: ['#d7d7d7', '#050505', '#151515'] }
+  // swatches: accent, background, surface, text — used by the preview card
+  { id: 'default', name: 'Графит', note: 'спокойная тёмная · мятный акцент', swatches: ['#5fe0c3', '#0e0f12', '#1a1c21', '#eceef2'] },
+  { id: 'fulldark', name: 'Полночь', note: 'чистый чёрный для OLED', swatches: ['#e6e6e6', '#000000', '#111111', '#f2f2f2'] },
+  { id: 'arctic', name: 'Лёд', note: 'светлая тема', swatches: ['#2f6bff', '#eef1f6', '#ffffff', '#151a24'] },
+  { id: 'neon', name: 'Неон', note: 'глубокий синий · фиолет и циан', swatches: ['#8b7bff', '#0a0b1a', '#15172c', '#e9e8ff'] },
+  { id: 'plyush', name: 'Плющеская', note: 'ночная фиолетовая', swatches: ['#b57cff', '#110b1a', '#1d1429', '#f1e9ff'] },
+  { id: 'nastina', name: 'Настина', note: 'розовая · мяу при входе', swatches: ['#ff7eb6', '#1a0f16', '#2a1823', '#ffe9f3'] },
+  { id: 'redline', name: 'Redline', note: 'чёрная с красным', swatches: ['#ff3b4a', '#0c0c0e', '#18181b', '#f2f2f3'] },
+  { id: 'hacker', name: 'Терминал', note: 'зелёный моноширинный', swatches: ['#3dff8b', '#050a07', '#0c160f', '#c9ffdc'] }
 ];
 
+
+// Line icons (24px grid, stroke = currentColor) shared by the templates below.
+const ICON = {
+  micOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/><path d="M9 9v2a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.7-1.3"/><path d="M19 10a7 7 0 0 1-1.2 4M5 10a7 7 0 0 0 11.3 5.5M12 17v4"/></svg>',
+  headOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/><path d="M4 15v-3a8 8 0 0 1 12.6-6.5M20 12v3"/><rect x="3" y="14" width="4" height="6" rx="2"/><path d="M17 14h2a2 2 0 0 1 2 2v2"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eyeOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.6 3.4M6.6 6.6C3.8 8.3 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 4.4-1"/></svg>',
+  vol: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
+  volOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>',
+  volNone: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M4 4l16 16"/></svg>',
+  focus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>',
+  pip: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="15" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1.2"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
+  full: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+  screen: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+  crown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l4 4 5-7 5 7 4-4-2 11H5z"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>'
+};
 
 const AVATAR_PACK = [
   { id: 'initials', label: 'Инициалы', kind: null },
@@ -245,7 +266,7 @@ const els = Object.fromEntries([
   'createPrivateToggle', 'createPasswordWrap', 'roomPasswordInput', 'confirmCreateRoomButton',
   'roomPasswordModal', 'roomPasswordTitle', 'roomJoinPasswordInput', 'confirmRoomPasswordButton',
   'roomManageModal', 'manageRoomNameInput', 'manageRoomLockedToggle', 'manageRoomPasswordInput', 'ownerPasswordSettings', 'removeRoomPasswordButton', 'applyRoomManageButton', 'closeRoomButton',
-  'membersTabButton', 'chatTabButton', 'gamesTabButton', 'chatUnreadBadge', 'gameLiveBadge', 'membersPane', 'chatPane', 'gamesPane', 'gamesPaneContent', 'chatMessages', 'chatTyping', 'chatInput', 'chatSendButton',
+  'membersTabButton', 'chatTabButton', 'voiceDock', 'voiceDockState', 'voiceDockRoom', 'voiceDockSignal', 'profileHeroAvatar', 'profileHeroName', 'chatUnreadBadge', 'membersPane', 'chatPane', 'chatMessages', 'chatTyping', 'chatInput', 'chatSendButton',
   'settingsModal', 'settingsPageTitle', 'settingsProfileButton', 'themeGrid', 'themeSoundSetting', 'themeSoundSlider', 'themeSoundValue',
   'uiScaleSlider', 'uiScaleValue', 'chatScaleSlider', 'chatScaleValue', 'themeAccentInput', 'themeAccentPresets', 'resetThemeAccentButton',
   'micSelect', 'speakerSelect', 'micLevelText', 'micLevelBar', 'noiseSuppressionMode', 'noiseGateSetting', 'noiseGateSlider', 'noiseGateValue', 'denoiseStatus',
@@ -257,9 +278,9 @@ const els = Object.fromEntries([
   'shareSystemAudioToggle', 'screenResolutionSelect', 'screenFpsSelect', 'screenBitrateSlider', 'screenBitrateValue',
   'streamSettingsModal', 'liveScreenResolutionSelect', 'liveScreenFpsSelect', 'liveScreenBitrateSlider', 'liveScreenBitrateValue',
   'actualScreenQuality', 'applyLiveStreamSettingsButton', 'liveChangeScreenSourceButton', 'liveShareSystemAudioToggle', 'liveScreenAudioHint',
-  'settingsScreenResolutionSelect', 'settingsScreenFpsSelect', 'settingsScreenBitrateSlider', 'settingsScreenBitrateValue', 'ownStreamPreviewToggle', 'streamBufferSlider', 'streamBufferValue', 'settingsScreenPrioritySelect', 'liveScreenPrioritySelect', 'settingsScreenCodecSelect',
+  'settingsScreenResolutionSelect', 'settingsScreenFpsSelect', 'settingsScreenBitrateSlider', 'settingsScreenBitrateValue', 'ownStreamPreviewToggle', 'streamBufferSlider', 'streamBufferValue', 'settingsScreenPrioritySelect', 'liveScreenPrioritySelect', 'settingsScreenCodecSelect', 'screenAudioAppSelect', 'refreshAudioAppsButton', 'screenAudioAppHint',
   'updateCurrentVersion', 'updateLatestVersion', 'updateServerLabel', 'updateStatus', 'checkUpdateButton', 'installUpdateButton',
-  'micTestButton', 'micTestState', 'speakerTestButton', 'speakerTestState', 'ownerTakeoverModal', 'ownerTakeoverPasswordInput', 'confirmOwnerTakeoverButton', 'gameModal', 'gameModalTitle', 'gameModalSubtitle', 'gameRestartButton', 'gameStopButton', 'gameStage', 'bootSplash', 'bootSplashText', 'bootSplashProgress'
+  'micTestButton', 'micTestState', 'speakerTestButton', 'speakerTestState', 'ownerTakeoverModal', 'ownerTakeoverPasswordInput', 'confirmOwnerTakeoverButton', 'bootSplash', 'bootSplashText', 'bootSplashProgress'
 ].map(id => [id, document.getElementById(id)]));
 
 let config = { iceServers: [], p2pIceServers: [], maxRoomSize: 8, signalPort: 38475, iceTransportPolicy: 'all', relayRequired: false, mediaRoute: 'hybrid', defaultRoomMediaMode: 'auto', roomMediaModeSwitch: true, turnCredentialExpiresAt: null, updatesAvailable: true };
@@ -300,15 +321,6 @@ let pendingPrivateRoom = null;
 let sideTab = 'members';
 let controlSoundsEnabled = localStorage.getItem('pulsewire-control-sounds') !== '0';
 let hotkeys = (() => { try { return { ...DEFAULT_HOTKEYS, ...JSON.parse(localStorage.getItem('pulsewire-hotkeys') || '{}') }; } catch { return { ...DEFAULT_HOTKEYS }; } })();
-let activeGameState = null;
-let pendingGameOpen = false;
-let pendingGameTimer = null;
-let artilleryAim = { angle:45, power:68, weapon:'bazooka', targetX:900 };
-let artilleryPickerOptions = { bots:1, botDifficulty:'hard' };
-let lastGameFxKey = '';
-let artilleryAnimationFrame = null;
-let artilleryKeyAt = 0;
-const artilleryVisual = { shotId:'', shotStartedAt:0, moveId:'', moveStartedAt:0, turnPlayerId:'', cameraX:0, cameraY:0, cameraReady:false, cameraManual:false, cameraZoom:1, cameraDragging:false, cameraPointerId:null, cameraDragX:0, cameraDragY:0 };
 
 let roomChatMessages = [];
 let chatUnread = 0;
@@ -332,9 +344,15 @@ function migrateMicGainToV2719(value, scaleVersion = 0, v270Hint = false) {
   // Very old UI used roughly 100 == x1.00.
   return Math.max(0, Math.min(100, Math.round(raw / 2)));
 }
-let micGainPercent = MIC_SCALE_IS_V2719
-  ? clampNumber(localStorage.getItem('p2p-mic-gain'), MIC_GAIN_CENTER_PERCENT, 0, MIC_GAIN_MAX_PERCENT)
-  : migrateMicGainToV2719(localStorage.getItem('p2p-mic-gain'), MIC_SCALE_WAS_V270 ? 270 : 0, MIC_SCALE_WAS_V270);
+// 3.5: 0..200 % with 100 % == x1 (before: 0..100 with 50 % == x1).
+let micGainPercent = (() => {
+  const raw = localStorage.getItem('p2p-mic-gain');
+  if (localStorage.getItem('p2p-mic-scale-v3500') === '1') return clampNumber(raw, MIC_GAIN_CENTER_PERCENT, 0, MIC_GAIN_MAX_PERCENT);
+  const old = raw === null ? 50 : (MIC_SCALE_IS_V2719 ? clampNumber(raw, 50, 0, 100) : migrateMicGainToV2719(raw, MIC_SCALE_WAS_V270 ? 270 : 0, MIC_SCALE_WAS_V270));
+  const next = clampNumber(old * 2, MIC_GAIN_CENTER_PERCENT, 0, MIC_GAIN_MAX_PERCENT);
+  try { localStorage.setItem('p2p-mic-gain', String(next)); localStorage.setItem('p2p-mic-scale-v3500', '1'); } catch {}
+  return next;
+})();
 let masterOutputPercent = clampNumber(localStorage.getItem('p2p-master-output'), 100, 0, 100);
 let echoCancellationEnabled = localStorage.getItem('p2p-echo-cancellation') !== '0';
 let autoGainEnabled = localStorage.getItem('p2p-auto-gain') === '1';
@@ -371,8 +389,12 @@ let screenBitrateMbps = clampNumber(localStorage.getItem('p2p-screen-bitrate'), 
 let screenPriority = localStorage.getItem('p2p-screen-priority') === 'resolution' ? 'resolution' : 'fps';
 // 'h264' = GPU encoder (default); 'av1' = ~30-40 % less traffic, CPU encoder (libaom).
 let screenCodec = localStorage.getItem('p2p-screen-codec') === 'av1' ? 'av1' : 'h264';
+// Whole-screen shares: '' = all system sound except PulseWire, else only this app's sound (by exe name).
+let screenAudioApp = String(localStorage.getItem('p2p-screen-audio-app') || '');
 let sfuViewerCount = null; // viewers reported by the host for my current stream
 let lastWatchingKey = '';
+let serverRttMs = null; // ping to the host, measured over the signalling socket
+setInterval(() => { if (socket?.connected) socket.emit('ping', { t: performance.now() }); }, 4000);
 let streamBufferMs = clampNumber(localStorage.getItem('p2p-stream-buffer-ms'), 150, 0, 500);
 let focusedScreenPeerId = null;
 let fullscreenScreenPeerId = null;
@@ -492,7 +514,6 @@ async function init() {
 
   renderRooms();
   renderRoom();
-  renderGamesPane();
   showModal('connectionModal');
   setBootSplashText('Готово', 100);
   requestAnimationFrame(() => requestAnimationFrame(finishBootSplash));
@@ -505,6 +526,8 @@ function bindUi() {
   const isEditableTarget = target => Boolean(target?.closest?.('input, textarea, select, option, button, label, [contenteditable="true"], [role="button"], [role="combobox"]'));
   const isInteractiveTarget = isEditableTarget;
   document.addEventListener('selectstart', event => {
+    const node = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+    if (node?.closest?.('.selectable, .chat-message-text, .chat-message-head, code')) return;
     if (!isEditableTarget(event.target)) event.preventDefault();
   }, true);
   document.addEventListener('keydown', event => {
@@ -539,24 +562,17 @@ function bindUi() {
   els.removeRoomPasswordButton.addEventListener('click', removeRoomPassword);
   els.membersTabButton.addEventListener('click', () => switchSideTab('members'));
   els.chatTabButton.addEventListener('click', () => switchSideTab('chat'));
-  els.gamesTabButton?.addEventListener('click', () => switchSideTab('games'));
   els.chatSendButton.addEventListener('click', sendChatMessage);
   els.chatInput.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendChatMessage(); }
   });
   els.chatInput.addEventListener('input', handleChatTypingInput);
-  els.gamesPaneContent?.addEventListener('click', handleGamesPaneClick);
-  els.gameStage?.addEventListener('click', handleGameStageClick);
-  els.gameStage?.addEventListener('input', handleGameStageInput);
-  els.gameStage?.addEventListener('pointerdown', handleGameStagePointerDown);
-  els.gameStage?.addEventListener('pointermove', handleGameStagePointerMove);
-  els.gameStage?.addEventListener('pointerup', handleGameStagePointerUp);
-  els.gameStage?.addEventListener('pointercancel', handleGameStagePointerUp);
-  els.gameStage?.addEventListener('contextmenu', handleGameStageContextMenu);
-  els.gameStage?.addEventListener('wheel', handleGameStageWheel, { passive:false });
-  document.addEventListener('keydown', handleArtilleryKeyDown);
-  els.gameRestartButton?.addEventListener('click', () => socket?.connected && socket.emit('game-restart'));
-  els.gameStopButton?.addEventListener('click', () => socket?.connected && socket.emit('game-stop'));
+  els.chatMessages.addEventListener('click', event => {
+    const button = event.target.closest('[data-copy-message]');
+    if (!button) return;
+    const text = String(roomChatMessages[Number(button.dataset.copyMessage)]?.text || '');
+    navigator.clipboard?.writeText(text).then(() => toast('Скопировано', 'muted')).catch(() => toast('Не удалось скопировать', 'error'));
+  });
   els.memberList.addEventListener('contextmenu', handleMemberContextMenu);
   els.memberContextMenu?.addEventListener('click', handleMemberContextAction);
   els.refreshRoomsButton.addEventListener('click', () => socket?.connected && socket.emit('list-rooms'));
@@ -593,12 +609,22 @@ function bindUi() {
     localStorage.setItem('p2p-theme-sound', String(themeSoundPercent));
     persistClientSettings({ themeSoundPercent });
   });
-  els.uiScaleSlider?.addEventListener('input', () => { uiScalePercent = clampNumber(els.uiScaleSlider.value, 100, 80, 140); applyUiScale(); persistScaleSettings(); });
+  // Zooming while dragging re-lays out the whole window under the cursor (the
+  // slider ran away from the mouse). Show the number live, apply on release.
+  els.uiScaleSlider?.addEventListener('input', () => { if (els.uiScaleValue) els.uiScaleValue.textContent = `${clampNumber(els.uiScaleSlider.value, 100, 80, 140)}%`; });
+  els.uiScaleSlider?.addEventListener('change', () => { uiScalePercent = clampNumber(els.uiScaleSlider.value, 100, 80, 140); applyUiScale(); persistScaleSettings(); });
   els.chatScaleSlider?.addEventListener('input', () => { chatScalePercent = clampNumber(els.chatScaleSlider.value, 125, 80, 180); applyChatScale(); persistScaleSettings(); });
   els.settingsScreenResolutionSelect?.addEventListener('change', persistSettingsStreamDefaults);
   els.settingsScreenFpsSelect?.addEventListener('change', persistSettingsStreamDefaults);
   els.settingsScreenBitrateSlider?.addEventListener('input', persistSettingsStreamDefaults);
   els.settingsScreenPrioritySelect?.addEventListener('change', () => setScreenPriority(els.settingsScreenPrioritySelect.value));
+  els.refreshAudioAppsButton?.addEventListener('click', () => refreshAudioApps(true));
+  els.screenAudioAppSelect?.addEventListener('change', () => {
+    screenAudioApp = String(els.screenAudioAppSelect.value || '');
+    localStorage.setItem('p2p-screen-audio-app', screenAudioApp);
+    queuePersistClientSettings({ screenAudioApp });
+    toast(screenAudioApp ? `Звук трансляции: только ${screenAudioApp}` : 'Звук трансляции: весь звук системы, кроме PulseWire', 'muted');
+  });
   els.settingsScreenCodecSelect?.addEventListener('change', () => {
     screenCodec = els.settingsScreenCodecSelect.value === 'av1' ? 'av1' : 'h264';
     localStorage.setItem('p2p-screen-codec', screenCodec);
@@ -628,6 +654,7 @@ function bindUi() {
   els.screenGrid.addEventListener('dblclick', handleScreenGridDoubleClick);
   els.leaveButton.addEventListener('click', leaveRoom);
   els.saveProfileButton.addEventListener('click', saveProfile);
+  els.displayNameInput.addEventListener('input', () => renderProfileHero());
   els.displayNameInput.addEventListener('keydown', event => {
     if (event.key === 'Enter') saveProfile();
   });
@@ -833,9 +860,10 @@ async function hydratePersistentSettings() {
   if (durable.audioMode) noiseSuppressionMode = normalizeNoiseMode(durable.audioMode);
   if (Number.isFinite(Number(durable.noiseStrengthPercent))) noiseStrengthPercent = clampNumber(durable.noiseStrengthPercent, 70, 0, NOISE_STRENGTH_MAX_PERCENT);
   if (Number.isFinite(Number(durable.micGainPercent))) {
-    micGainPercent = Number(durable.audioScaleVersion) >= 2719
+    const scaleVersion = Number(durable.audioScaleVersion) || 0;
+    micGainPercent = scaleVersion >= 3500
       ? clampNumber(durable.micGainPercent, MIC_GAIN_CENTER_PERCENT, 0, MIC_GAIN_MAX_PERCENT)
-      : migrateMicGainToV2719(durable.micGainPercent, durable.audioScaleVersion, MIC_SCALE_WAS_V270);
+      : clampNumber(2 * (scaleVersion >= 2719 ? Number(durable.micGainPercent) : migrateMicGainToV2719(durable.micGainPercent, scaleVersion, MIC_SCALE_WAS_V270)), MIC_GAIN_CENTER_PERCENT, 0, MIC_GAIN_MAX_PERCENT);
   }
   if (Number.isFinite(Number(durable.masterOutputPercent))) masterOutputPercent = clampNumber(durable.masterOutputPercent, 100, 0, 100);
   if (typeof durable.echoCancellation === 'boolean') echoCancellationEnabled = durable.echoCancellation;
@@ -847,6 +875,7 @@ async function hydratePersistentSettings() {
   if (Number.isFinite(Number(durable.screenFps))) screenFps = clampNumber(durable.screenFps, 60, 30, 60);
   if (durable.screenPriority === 'fps' || durable.screenPriority === 'resolution') screenPriority = durable.screenPriority;
   if (durable.screenCodec === 'h264' || durable.screenCodec === 'av1') screenCodec = durable.screenCodec;
+  if (typeof durable.screenAudioApp === 'string') screenAudioApp = durable.screenAudioApp.slice(0, 64);
   if (Number.isFinite(Number(durable.streamBufferMs))) streamBufferMs = clampNumber(durable.streamBufferMs, 150, 0, 500);
   if (Number.isFinite(Number(durable.screenBitrateMbps))) screenBitrateMbps = clampNumber(durable.screenBitrateMbps, 12, 2, 40);
   if (screenBitrateMbps === 8 && localStorage.getItem('p2p-screen-bitrate-v32') !== '1') { screenBitrateMbps = 12; localStorage.setItem('p2p-screen-bitrate-v32', '1'); localStorage.setItem('p2p-screen-bitrate', '12'); queuePersistClientSettings({ screenBitrateMbps: 12 }); }
@@ -900,7 +929,7 @@ async function hydratePersistentSettings() {
       themeSoundPercent,
       lastServer: connectedSignalHost,
       favoriteServers,
-      uiScalePercent, chatScalePercent, settingsActiveTab, ownStreamPreview: ownStreamPreviewEnabled, screenSystemAudio: screenSystemAudioEnabled, themeAccent, audioScaleVersion:2719, micDeviceId: selectedMicDeviceId, micDeviceLabel: selectedMicDeviceLabel, audioMode: noiseSuppressionMode, noiseStrengthPercent,
+      uiScalePercent, chatScalePercent, settingsActiveTab, ownStreamPreview: ownStreamPreviewEnabled, screenSystemAudio: screenSystemAudioEnabled, themeAccent, audioScaleVersion:3500, micDeviceId: selectedMicDeviceId, micDeviceLabel: selectedMicDeviceLabel, audioMode: noiseSuppressionMode, noiseStrengthPercent,
       micGainPercent, masterOutputPercent, echoCancellation: echoCancellationEnabled, autoGain: autoGainEnabled, controlSoundsEnabled, hotkeys, outputDeviceId,
       screenResolution, screenFps, screenBitrateMbps, peerVolumes: peerVolumePreferences, streamVolumes: streamVolumePreferences
     });
@@ -947,6 +976,7 @@ function applyChatScale() {
 function switchSettingsTab(tab) {
   const allowed = ['appearance','voice','chat','stream','hotkeys','updates'];
   settingsActiveTab = allowed.includes(tab) ? tab : 'appearance';
+  if (settingsActiveTab === 'stream') refreshAudioApps().catch(() => {});
   localStorage.setItem('p2p-settings-tab', settingsActiveTab);
   queuePersistClientSettings({ settingsActiveTab });
   document.querySelectorAll('[data-settings-tab]').forEach(button => button.classList.toggle('active', button.dataset.settingsTab === settingsActiveTab));
@@ -1219,13 +1249,13 @@ function handleFavoriteServersClick(event) {
 
 function attachSocketHandlers(activeSocket) {
   activeSocket.on('connect', () => {
-    els.socketState.textContent = 'Signalling online';
-    els.socketHint.textContent = `ID ${socket.id.slice(0, 7)}`;
+    els.socketState.textContent = 'В сети';
+    els.socketHint.textContent = connectedSignalHost || 'сервер';
     document.querySelector('.network-dot')?.classList.add('online');
   });
 
   activeSocket.on('disconnect', reason => {
-    els.socketState.textContent = 'Signalling offline';
+    els.socketState.textContent = 'Нет связи';
     els.socketHint.textContent = 'Переподключение…';
     document.querySelector('.network-dot')?.classList.remove('online');
     if (currentRoom) {
@@ -1233,7 +1263,7 @@ function attachSocketHandlers(activeSocket) {
       stopScreenShare().catch(() => {});
       stopLocalMic();
       currentRoom = null; participants = []; muted = false; deafened = false; speaking = false; serverMuted = false;
-      roomChatMessages = []; chatUnread = 0; typingPeers.clear(); activeGameState = null; renderGamesPane();
+      roomChatMessages = []; chatUnread = 0; typingPeers.clear();
       renderRoom(); renderChat();
       toast(`Связь с сервером потеряна: ${reason}`, 'error');
     }
@@ -1253,7 +1283,6 @@ function attachSocketHandlers(activeSocket) {
     cacheParticipantProfiles(participants);
     hydrateParticipantProfilesFromCache(participants).catch(()=>{});
     roomChatMessages = Array.isArray(chatHistory) ? chatHistory.slice(-100) : [];
-    activeGameState = null;
     chatUnread = 0;
     typingPeers.clear();
     serverMuted = Boolean(participants.find(p => p.id === socket?.id)?.serverMuted);
@@ -1262,7 +1291,6 @@ function attachSocketHandlers(activeSocket) {
     pendingPrivateRoom = null;
     renderRoom();
     renderChat();
-    renderGamesPane();
     ensureMicHealthy('вход в комнату').catch(error => console.warn('Microphone post-join repair failed', error));
 
     for (const peer of existingPeers || []) {
@@ -1296,6 +1324,14 @@ function attachSocketHandlers(activeSocket) {
     }
   });
 
+  // Round trip to the host itself (the server every packet goes through).
+  activeSocket.on('pong', payload => {
+    const sent = Number(payload?.t);
+    if (!Number.isFinite(sent)) return;
+    serverRttMs = Math.max(0, Math.round(performance.now() - sent));
+    renderQuality();
+    updateSelfIdentity();
+  });
   activeSocket.on('room-state', room => {
     if (!currentRoom || room.id !== currentRoom.id) return;
     const previousMediaMode = normalizeRoomMediaMode(currentRoom.mediaMode);
@@ -1332,7 +1368,6 @@ function attachSocketHandlers(activeSocket) {
       if (!participant?.screenSharing) clearScreenSubscribeRetry(peerId);
     }
     renderRoom();
-    renderGamesPane();
     if (previousMediaMode !== nextMediaMode) {
       rebuildRoomMediaTransport(previousMediaMode, nextMediaMode).catch(error => {
         console.error('Media transport rebuild failed', error);
@@ -1341,26 +1376,6 @@ function attachSocketHandlers(activeSocket) {
     }
   });
 
-  activeSocket.on('game-state', state => {
-    const previousShot = activeGameState?.type === 'artillery' ? activeGameState?.data?.lastShot?.id : null;
-    const previousMove = activeGameState?.type === 'artillery' ? activeGameState?.data?.lastMove?.id : null;
-    const previousPickup = activeGameState?.type === 'artillery' ? activeGameState?.data?.lastPickup?.id : null;
-    activeGameState = state || null;
-    if (!state && els.gameModal?.classList.contains('visible')) hideModal('gameModal');
-    if (currentRoom) currentRoom.game = state ? { id:state.id, type:state.type, title:state.title, status:state.status, createdAt:state.createdAt } : null;
-    renderGamesPane();
-    renderSideTabs();
-    if (state?.type === 'artillery' && state.data?.lastShot?.id && state.data.lastShot.id !== previousShot) {
-      playGameFx('artillery-launch');
-      const flightMs = artilleryShotFlightMs(state.data.lastShot);
-      setTimeout(() => playGameFx('explosion'), flightMs);
-    }
-    if (state?.type === 'artillery' && state.data?.lastMove?.id && state.data.lastMove.id !== previousMove && state.data.lastMove.playerId === state.viewerId) playGameFx('move');
-    if (state?.type === 'artillery' && state.data?.lastPickup?.id && state.data.lastPickup.id !== previousPickup) playGameFx('pickup');
-    if (pendingGameOpen && state) { pendingGameOpen = false; if (pendingGameTimer) { clearTimeout(pendingGameTimer); pendingGameTimer = null; } openGameModal(); }
-    if (els.gameModal?.classList.contains('visible')) renderGameStage();
-  });
-  activeSocket.on('game-error', message => { pendingGameOpen = false; if (pendingGameTimer) { clearTimeout(pendingGameTimer); pendingGameTimer = null; } toast(message || 'Ошибка игры', 'error'); });
   activeSocket.on('room-error', message => toast(message || 'Ошибка комнаты', 'error'));
   activeSocket.on('room-full', ({ maxParticipants } = {}) => toast(`Комната заполнена (${maxParticipants || config.maxRoomSize} человек)`, 'error'));
   activeSocket.on('room-password-required', room => requestRoomPassword(room, false));
@@ -1690,7 +1705,7 @@ async function connectToHost(rawHost) {
     socket.disconnect();
   }
   closeAllPeers();
-  currentRoom = null; participants = []; publicRooms = []; roomChatMessages = []; chatUnread = 0; typingPeers.clear(); activeGameState = null; serverMuted = false; renderRoom(); renderRooms(); renderChat(); renderGamesPane();
+  currentRoom = null; participants = []; publicRooms = []; roomChatMessages = []; chatUnread = 0; typingPeers.clear(); serverMuted = false; renderRoom(); renderRooms(); renderChat();
 
   socket = new SignalSocket(host, port);
   attachSocketHandlers(socket);
@@ -1775,6 +1790,18 @@ function renderAvatarPack() {
     <span class="avatar-choice-visual ${avatarExtraClass(item.id)}" style="${avatarInlineStyle(item.id, previewName)}">${avatarContent(item.id, previewName)}</span>
     <small>${escapeHtml(item.label)}</small>
   </button>`).join('');
+  renderProfileHero();
+}
+
+function renderProfileHero() {
+  if (!els.profileHeroAvatar) return;
+  const name = String(els.displayNameInput?.value || '').trim() || displayName || 'Гость';
+  const id = pendingAvatarId === 'custom' && !pendingCustomAvatarData ? 'initials' : pendingAvatarId;
+  els.profileHeroAvatar.className = `avatar profile-hero-avatar ${avatarExtraClass(id)}`;
+  els.profileHeroAvatar.dataset.avatarId = normalizeAvatarId(id);
+  els.profileHeroAvatar.style.cssText = avatarInlineStyle(id, name, id === 'custom' ? pendingCustomAvatarData : '');
+  els.profileHeroAvatar.innerHTML = avatarContent(id, name);
+  if (els.profileHeroName) els.profileHeroName.textContent = name;
 }
 
 function handleAvatarPackClick(event) {
@@ -1835,6 +1862,7 @@ function renderCustomAvatarState() {
   els.customAvatarPreview.style.cssText = hasCustom ? avatarInlineStyle('custom', displayName || 'P2P', pendingCustomAvatarData) : '';
   if (els.customAvatarState) els.customAvatarState.textContent = hasCustom ? 'Своя картинка готова · 256×256 WebP' : 'PNG / JPG / WebP · до 8 МБ';
   if (els.removeCustomAvatarButton) els.removeCustomAvatarButton.disabled = !hasCustom;
+  renderProfileHero();
 }
 
 function clearCustomAvatar() {
@@ -1847,7 +1875,7 @@ function clearCustomAvatar() {
 function renderThemeGrid() {
   if (!els.themeGrid) return;
   els.themeGrid.innerHTML = THEMES.map(theme => `<button type="button" class="theme-choice ${theme.id === currentTheme ? 'active' : ''}" data-theme-choice="${theme.id}">
-    <span class="theme-preview theme-preview-${theme.id}"><i style="background:${theme.swatches[0]}"></i><i style="background:${theme.swatches[1]}"></i><i style="background:${theme.swatches[2]}"></i></span>
+    <span class="theme-preview" style="--p-accent:${theme.swatches[0]};--p-bg:${theme.swatches[1]};--p-surface:${theme.swatches[2]};--p-text:${theme.swatches[3]}"><i class="tp-side"></i><i class="tp-main"><b></b><b></b><b class="tp-accent"></b></i></span>
     <span class="theme-choice-text"><strong>${escapeHtml(theme.name)}</strong><small>${escapeHtml(theme.note)}</small></span>
   </button>`).join('');
 }
@@ -1870,7 +1898,7 @@ function applyTheme(themeId, persist = true) {
   if (currentTheme === 'nastina') preloadNastinaMeows();
   updateThemeSoundUi();
   const meta = document.querySelector('meta[name="theme-color"]');
-  const colors = { default:'#0b1020', nastina:'#2b1425', hacker:'#06110a', plyush:'#0d0617', redline:'#090a0c', neon:'#07101b', arctic:'#0a1520', fulldark:'#020202' };
+  const colors = Object.fromEntries(THEMES.map(theme => [theme.id, theme.swatches[1]]));
   if (meta) meta.content = colors[currentTheme] || colors.default;
   renderThemeGrid();
   applyThemeAccent();
@@ -1895,10 +1923,12 @@ function applyThemeAccent() {
   const root = document.documentElement;
   const targets = [root, document.body].filter(Boolean);
   if (themeAccent) {
-    for (const target of targets) { target.style.setProperty('--accent', themeAccent); target.style.setProperty('--accent-2', accentLighten(themeAccent)); }
+    const n = parseInt(normalizeAccentColor(themeAccent).slice(1), 16);
+    const luma = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+    for (const target of targets) { target.style.setProperty('--accent', themeAccent); target.style.setProperty('--accent-2', accentLighten(themeAccent)); target.style.setProperty('--on-accent', luma > 0.6 ? '#111' : '#fff'); }
     root.dataset.customAccent='1'; document.body.dataset.customAccent='1';
   } else {
-    for (const target of targets) { target.style.removeProperty('--accent'); target.style.removeProperty('--accent-2'); }
+    for (const target of targets) { target.style.removeProperty('--accent'); target.style.removeProperty('--accent-2'); target.style.removeProperty('--on-accent'); }
     delete root.dataset.customAccent; delete document.body.dataset.customAccent;
   }
   if (els.themeAccentInput) els.themeAccentInput.value = themeAccent || (THEMES.find(t=>t.id===currentTheme)?.swatches?.[0] || '#6d5dfc');
@@ -2281,24 +2311,20 @@ function hideMemberContextMenu() {
 }
 
 function switchSideTab(tab) {
-  sideTab = ['chat','games'].includes(tab) ? tab : 'members';
+  sideTab = tab === 'chat' ? 'chat' : 'members';
   if (sideTab === 'chat') chatUnread = 0;
   renderSideTabs();
   if (sideTab === 'chat') { renderChat(); setTimeout(() => els.chatInput?.focus(), 20); }
-  if (sideTab === 'games') renderGamesPane();
 }
 
 function renderSideTabs() {
   els.membersTabButton.classList.toggle('active', sideTab === 'members');
   els.chatTabButton.classList.toggle('active', sideTab === 'chat');
-  els.gamesTabButton?.classList.toggle('active', sideTab === 'games');
   els.membersPane.classList.toggle('active', sideTab === 'members');
   els.chatPane.classList.toggle('active', sideTab === 'chat');
-  els.gamesPane?.classList.toggle('active', sideTab === 'games');
   const hasUnread = chatUnread > 0;
   els.chatUnreadBadge.hidden = !hasUnread;
   els.chatUnreadBadge.textContent = hasUnread ? (chatUnread > 99 ? '99+' : String(chatUnread)) : '';
-  if (els.gameLiveBadge) els.gameLiveBadge.hidden = !Boolean(activeGameState || currentRoom?.game);
 }
 
 function sendChatMessage() {
@@ -2330,12 +2356,21 @@ function renderChat() {
   if (!roomChatMessages.length) {
     els.chatMessages.innerHTML = '<div class="panel-empty">Сообщений пока нет. Исправить это человечество обычно умеет быстро.</div>';
   } else {
-    els.chatMessages.innerHTML = roomChatMessages.map(message => {
-      if (message.system) return `<div class="chat-message system">${escapeHtml(message.text)}</div>`;
+    let prev = null;
+    els.chatMessages.innerHTML = roomChatMessages.map((message, index) => {
+      if (message.system) { prev = null; return `<div class="chat-message system"><span>${escapeHtml(message.text)}</span></div>`; }
       const mine = message.senderId === socket?.id;
-      return `<div class="chat-message ${mine ? 'mine' : ''}">
-        <div class="chat-avatar ${avatarExtraClass((participants.find(p => p.id === message.senderId)?.avatarId) || message.senderAvatar)}" data-profile-peer="${escapeHtml(message.senderId)}" data-avatar-id="${escapeHtml(normalizeAvatarId((participants.find(p => p.id === message.senderId)?.avatarId) || message.senderAvatar))}" style="${avatarInlineStyle((participants.find(p => p.id === message.senderId)?.avatarId) || message.senderAvatar, message.senderName, participants.find(p => p.id === message.senderId)?.avatarData || '')}">${avatarContent((participants.find(p => p.id === message.senderId)?.avatarId) || message.senderAvatar, message.senderName)}</div>
-        <div class="chat-message-main"><div class="chat-message-head"><strong>${escapeHtml(message.senderName)}${mine ? ' · вы' : ''}</strong><time>${formatChatTime(message.createdAt)}</time></div><div class="chat-message-text">${escapeHtml(message.text)}</div></div>
+      const grouped = Boolean(prev && prev.senderId === message.senderId && Math.abs((Number(message.createdAt) || 0) - (Number(prev.createdAt) || 0)) < 5 * 60 * 1000);
+      prev = message;
+      const person = participants.find(p => p.id === message.senderId);
+      const avatar = person?.avatarId || message.senderAvatar;
+      const head = grouped
+        ? `<time class="chat-side-time">${formatChatTime(message.createdAt)}</time>`
+        : `<div class="chat-avatar ${avatarExtraClass(avatar)}" data-profile-peer="${escapeHtml(message.senderId)}" data-avatar-id="${escapeHtml(normalizeAvatarId(avatar))}" style="${avatarInlineStyle(avatar, message.senderName, person?.avatarData || '')}">${avatarContent(avatar, message.senderName)}</div>`;
+      return `<div class="chat-message ${mine ? 'mine' : ''} ${grouped ? 'grouped' : ''}">
+        ${head}
+        <div class="chat-message-main">${grouped ? '' : `<div class="chat-message-head"><strong>${escapeHtml(message.senderName)}</strong>${mine ? '<span class="you-label">вы</span>' : ''}<time>${formatChatTime(message.createdAt)}</time></div>`}<div class="chat-message-text">${escapeHtml(message.text)}</div></div>
+        <button type="button" class="chat-copy" data-copy-message="${index}" title="Копировать текст" aria-label="Копировать текст">${ICON.copy}</button>
       </div>`;
     }).join('');
   }
@@ -2360,7 +2395,7 @@ async function resetAfterForcedLeave(message) {
   closeAllPeers();
   await stopScreenShare().catch(() => {});
   stopLocalMic();
-  currentRoom = null; participants = []; roomChatMessages = []; chatUnread = 0; typingPeers.clear(); activeGameState = null; renderGamesPane();
+  currentRoom = null; participants = []; roomChatMessages = []; chatUnread = 0; typingPeers.clear();
   muted = false; deafened = false; speaking = false; serverMuted = false; focusedScreenPeerId = null;
   for (const peerId of [...screenSubscribeRetries.keys()]) clearScreenSubscribeRetry(peerId);
   ignoredScreenPeers.clear(); mutedScreenPeers.clear(); stopStats();
@@ -3621,6 +3656,25 @@ async function applyStreamPreset(name) {
   toast(`Трансляция: ${preset.label}${screenStream ? ' — применено на лету' : ''}`);
 }
 
+async function refreshAudioApps(announce = false) {
+  if (!els.screenAudioAppSelect || !window.desktopApi?.getAudioApps) return;
+  let list = { apps: [], mixers: [] };
+  try { list = await window.desktopApi.getAudioApps(); } catch (error) { console.warn('Audio apps unavailable', error); }
+  const names = [...new Set((list.apps || []).map(app => String(app.name)))].sort((a, b) => a.localeCompare(b));
+  if (screenAudioApp && !names.some(name => name.toLowerCase() === screenAudioApp.toLowerCase())) names.unshift(screenAudioApp);
+  els.screenAudioAppSelect.innerHTML = '<option value="">Весь звук системы, кроме PulseWire</option>'
+    + names.map(name => `<option value="${escapeHtml(name)}">Только ${escapeHtml(name)}</option>`).join('');
+  els.screenAudioAppSelect.value = screenAudioApp;
+  const mixer = (list.mixers || [])[0] || (/voicemeeter|cable|sonar/i.test(els.speakerSelect?.selectedOptions?.[0]?.textContent || '') ? 'виртуальное устройство' : '');
+  if (els.screenAudioAppHint) {
+    els.screenAudioAppHint.textContent = mixer && !screenAudioApp
+      ? `Найден ${mixer}: при «весь звук» собеседники услышат сами себя. Выбери приложение (игру), звук которого нужен.`
+      : 'Выбери игру или программу, чтобы в трансляцию шёл только её звук. Список — приложения, которые сейчас играют звук.';
+    els.screenAudioAppHint.classList.toggle('warn', Boolean(mixer && !screenAudioApp));
+  }
+  if (announce) toast(`Найдено приложений со звуком: ${names.length}`, 'muted');
+}
+
 function getIncomingScreen(peerId) {
   const candidates = [...incomingScreens.values()]
     .filter(state => state.peerId === peerId && !['closed', 'failed'].includes(state.pc.connectionState))
@@ -3927,6 +3981,22 @@ async function attachScreenAudio(videoStream, sourceId, withAudio) {
     screenCaptureAudioMeta.set(videoStream, { requested:true, active:false, mode, error:'не удалось определить процесс выбранного окна' });
     return videoStream;
   }
+  // Whole screen + an app picked in settings: take only that app's sound. With
+  // Voicemeeter / Sonar / a virtual cable "everything except PulseWire" also
+  // grabs the mixer re-playing the call, so viewers would hear themselves.
+  if (sourceType === 'screen' && screenAudioApp && window.desktopApi?.getAudioApps) {
+    try {
+      const list = await window.desktopApi.getAudioApps();
+      const app = (list?.apps || []).find(item => String(item.name).toLowerCase() === screenAudioApp.toLowerCase());
+      if (!app) {
+        screenCaptureAudioMeta.set(videoStream, { requested:true, active:false, mode:'app', error:`${screenAudioApp} сейчас не воспроизводит звук` });
+        return videoStream;
+      }
+      sourceId = app.id;
+    } catch (error) {
+      console.warn('Audio app lookup failed', error);
+    }
+  }
   try {
     const combined = await attachProcessAudioToStream(videoStream, sourceId);
     screenCaptureAudioMeta.set(combined, { requested:true, active:true, mode, error:'' });
@@ -4143,8 +4213,6 @@ async function leaveRoom() {
   roomChatMessages = [];
   chatUnread = 0;
   typingPeers.clear();
-  activeGameState = null;
-  hideModal('gameModal');
   muted = false;
   deafened = false;
   speaking = false;
@@ -4196,7 +4264,7 @@ function streamViewersBadge(streamerId) {
   const names = viewers.map(p => p.name || 'Участник').join(', ');
   const paused = streamerId === socket?.id && sfuViewerCount === 0;
   const title = viewers.length ? `Смотрят: ${names}` : (paused ? 'Никто не смотрит — видео на паузе, трафик не тратится' : 'Пока никто не смотрит');
-  return `<span class="mini-badge screen-badge" title="${escapeHtml(title)}">SCREEN · 👁 ${viewers.length}</span>`;
+  return `<span class="tile-chip viewers" title="${escapeHtml(title)}">${ICON.eye}${viewers.length}</span>`;
 }
 
 function emitPresence(extra = {}) {
@@ -4650,7 +4718,6 @@ function renderRoom() {
   renderQuality();
   renderSideTabs();
   renderChat();
-  renderGamesPane();
 }
 
 function renderTopbar() {
@@ -4669,8 +4736,7 @@ function renderTopbar() {
   }
 
   els.roomTitle.textContent = currentRoom.name;
-  const transportFlag = currentRoomMediaMode() === 'auto' ? '⇄ AUTO' : currentRoomMediaMode() === 'p2p' ? '↔ P2P' : '⇆ relay';
-  const roomFlags = [currentRoom.persistent ? '◆ постоянная' : 'временная', currentRoom.isPrivate ? '🔒 пароль' : '', currentRoom.locked ? '⛔ вход закрыт' : '', transportFlag].filter(Boolean).join(' · ');
+  const roomFlags = [currentRoom.persistent ? '' : 'временная', currentRoom.isPrivate ? 'с паролем' : '', currentRoom.locked ? 'вход закрыт' : ''].filter(Boolean).join(' · ');
   els.roomSubtitle.textContent = `${participants.length} в голосе${roomFlags ? ` · ${roomFlags}` : ''}`;
   els.roomBadge.textContent = initials(currentRoom.name).slice(0, 2);
   const connected = [...peers.values()].filter(peer => peer.pc.connectionState === 'connected').length;
@@ -4679,7 +4745,7 @@ function renderTopbar() {
   els.connectionSummary.textContent = totalOthers ? `${connected}/${totalOthers} links` : (mediaMode === 'auto' ? 'AUTO готов' : mediaMode === 'p2p' ? 'P2P готов' : 'TURN relay готов');
   if (els.roomTransportButton) {
     els.roomTransportButton.hidden = false;
-    els.roomTransportButton.textContent = mediaMode === 'auto' ? 'AUTO HYBRID' : mediaMode === 'p2p' ? 'DIRECT P2P' : 'SERVER RELAY';
+    els.roomTransportButton.textContent = mediaMode === 'auto' ? 'Авто' : mediaMode === 'p2p' ? 'Напрямую' : 'Через сервер';
     els.roomTransportButton.classList.toggle('auto', mediaMode === 'auto');
     els.roomTransportButton.classList.toggle('direct', mediaMode === 'p2p');
     els.roomTransportButton.classList.toggle('relay', mediaMode === 'relay');
@@ -4692,7 +4758,7 @@ function renderTopbar() {
   els.roomManageButton.hidden = !canManageRoom();
   els.stage.classList.remove('empty');
   els.emptyStage.hidden = true;
-  els.selfState.textContent = `${currentRoom.name} · ${serverMuted ? 'server mute' : muted ? 'микрофон выкл.' : 'в эфире'}`;
+  els.selfState.textContent = serverMuted ? 'заглушён админом' : muted ? 'микрофон выключен' : deafened ? 'звук выключен' : 'в голосе';
 }
 
 function renderMembers() {
@@ -4710,10 +4776,9 @@ function renderMembers() {
     const isSelf = participant.id === socket?.id;
     const role = participant.role || (participant.id === currentRoom.ownerId ? 'owner' : (currentRoom.admins || []).includes(participant.id) ? 'admin' : 'member');
     const stateIcons = [
-      participant.muted ? '<span title="Микрофон выключен">⌁</span>' : '',
-      participant.serverMuted ? '<span title="Микрофон выключен администратором">🔇</span>' : '',
-      participant.deafened ? '<span title="Звук выключен">◉</span>' : '',
-      participant.screenSharing ? '<span title="Демонстрация экрана">▣</span>' : ''
+      participant.muted || participant.serverMuted ? `<span class="${participant.serverMuted ? 'warn' : ''}" title="${participant.serverMuted ? 'Заглушён администратором' : 'Микрофон выключен'}">${ICON.micOff}</span>` : '',
+      participant.deafened ? `<span title="Звук выключен">${ICON.headOff}</span>` : '',
+      participant.screenSharing ? `<span class="live" title="Показывает экран">${ICON.screen}</span>` : ''
     ].join('');
     const peerVolume = isSelf ? 100 : getPeerVolumePercent(participant.id);
     const roleBadge = role === 'owner' ? '<span class="role-badge owner">OWNER</span>' : role === 'admin' ? '<span class="role-badge admin">ADMIN</span>' : '';
@@ -4725,11 +4790,11 @@ function renderMembers() {
       <div class="member-row ${participant.speaking ? 'speaking' : ''} ${canContextModerate ? 'moderatable' : ''}" data-member-id="${escapeHtml(participant.id)}" data-profile-peer="${escapeHtml(participant.id)}">
         <div class="avatar ${avatarExtraClass(participant.avatarId)}" data-avatar-id="${escapeHtml(normalizeAvatarId(participant.avatarId))}" style="${avatarInlineStyle(participant.avatarId, participant.name, participant.avatarData)}">${avatarContent(participant.avatarId, participant.name)}</div>
         <div class="member-main">
-          <strong>${escapeHtml(participant.name)}${isSelf ? ' <span class="you-label">вы</span>' : ''}${roleBadge}</strong>
+          <strong><span class="member-name">${escapeHtml(participant.name)}</span>${isSelf ? '<span class="you-label">вы</span>' : ''}${roleBadge}</strong>
           <span>${escapeHtml(stateText)}</span>
         </div>
         <div class="member-icons">${stateIcons}</div>
-        ${isSelf ? '' : `<label class="member-volume" title="Громкость ${escapeHtml(participant.name)} · выше 100% = усиление"><span>🔊</span><input data-volume-peer="${escapeHtml(participant.id)}" type="range" min="0" max="300" step="5" value="${peerVolume}"/><output>${peerVolume}%</output></label>`}
+        ${isSelf ? '' : `<label class="member-volume" title="Громкость ${escapeHtml(participant.name)} · выше 100% = усиление">${ICON.vol}<input data-volume-peer="${escapeHtml(participant.id)}" type="range" min="0" max="300" step="5" value="${peerVolume}"/><output>${peerVolume}%</output></label>`}
       </div>`;
   }).join('');
 
@@ -4748,38 +4813,32 @@ function renderVoiceGrid() {
     return;
   }
 
+  els.voiceGrid.dataset.count = String(Math.min(participants.length, 9));
   els.voiceGrid.innerHTML = participants.map(participant => {
     const self = participant.id === socket?.id;
-    const state = self ? (serverMuted ? 'Server mute · микрофон заблокирован' : muted ? 'Микрофон выключен' : `Вы · микрофон ${micGainPercent}%`) : (participant.serverMuted ? 'Server mute' : peerConnectionLabel(participant.id));
-    const volume = self ? 100 : getPeerVolumePercent(participant.id);
+    const role = participant.role || (participant.id === currentRoom.ownerId ? 'owner' : (currentRoom.admins || []).includes(participant.id) ? 'admin' : 'member');
+    const isMuted = self ? (muted || serverMuted) : (participant.muted || participant.serverMuted);
+    const isDeaf = self ? deafened : participant.deafened;
+    const status = self ? (serverMuted ? 'заглушён админом' : muted ? 'микрофон выключен' : 'это вы') : (participant.serverMuted ? 'заглушён админом' : '');
+    const watch = !self && participant.screenSharing && ignoredScreenPeers.has(participant.id)
+      ? `<button type="button" class="tile-watch" data-watch-stream-peer="${escapeHtml(participant.id)}">${ICON.screen}<span>Смотреть стрим</span></button>`
+      : (self && screenStream && !ownStreamPreviewEnabled ? `<button type="button" class="tile-watch" data-show-self-preview>${ICON.screen}<span>Показать свой стрим</span></button>` : '');
     return `
-      <article class="voice-card ${participant.speaking ? 'speaking' : ''}" data-profile-peer="${escapeHtml(participant.id)}">
+      <article class="voice-card ${participant.speaking && !isMuted ? 'speaking' : ''} ${isMuted ? 'is-muted' : ''} ${self ? 'is-self' : ''}" data-profile-peer="${escapeHtml(participant.id)}">
+        <div class="voice-card-glow" style="${avatarInlineStyle(participant.avatarId, participant.name, participant.avatarData)}"></div>
+        <div class="voice-card-top">
+          ${role === 'owner' ? `<span class="tile-chip owner" title="Владелец">${ICON.crown}</span>` : role === 'admin' ? `<span class="tile-chip admin" title="Администратор">${ICON.shield}</span>` : ''}
+          ${participant.screenSharing ? `<span class="tile-chip live">LIVE</span>${streamViewersBadge(participant.id)}` : ''}
+        </div>
         <div class="voice-avatar ${avatarExtraClass(participant.avatarId)}" data-avatar-id="${escapeHtml(normalizeAvatarId(participant.avatarId))}" style="${avatarInlineStyle(participant.avatarId, participant.name, participant.avatarData)}">${avatarContent(participant.avatarId, participant.name)}</div>
-        <div class="voice-card-text">
+        <div class="voice-card-name">
+          ${isMuted ? `<i class="tile-state">${ICON.micOff}</i>` : ''}${isDeaf ? `<i class="tile-state">${ICON.headOff}</i>` : ''}
           <strong>${escapeHtml(participant.name)}</strong>
-          <span>${escapeHtml(state)}</span>
-          ${self ? '' : `<label class="voice-volume"><span>🔊</span><input data-card-volume-peer="${escapeHtml(participant.id)}" type="range" min="0" max="300" step="5" value="${volume}"/><output>${volume}%</output></label>`}
-          ${!self && participant.screenSharing && ignoredScreenPeers.has(participant.id) ? `<button class="watch-stream-button" data-watch-stream-peer="${escapeHtml(participant.id)}">▶ Смотреть стрим</button>` : ''}
-          ${self && screenStream && !ownStreamPreviewEnabled ? `<button class="watch-stream-button" data-show-self-preview>▶ Показать свой стрим</button>` : ''}
         </div>
-        <div class="voice-badges">
-          ${participant.muted ? '<span class="mini-badge">MIC OFF</span>' : ''}
-          ${participant.serverMuted ? '<span class="mini-badge server-muted-badge">SERVER MUTE</span>' : ''}
-          ${participant.role === 'owner' ? '<span class="mini-badge role-badge owner">OWNER</span>' : participant.role === 'admin' ? '<span class="mini-badge role-badge admin">ADMIN</span>' : ''}
-          ${participant.screenSharing ? streamViewersBadge(participant.id) : ''}
-        </div>
+        ${status ? `<span class="voice-card-status">${escapeHtml(status)}</span>` : ''}
+        ${watch}
       </article>`;
   }).join('');
-
-  els.voiceGrid.querySelectorAll('input[data-card-volume-peer]').forEach(slider => {
-    slider.addEventListener('input', () => {
-      const value = clampNumber(slider.value, 100, 0, 300);
-      slider.nextElementSibling.textContent = `${value}%`;
-      setPeerVolume(slider.dataset.cardVolumePeer, value);
-      const panelSlider = els.memberList.querySelector(`input[data-volume-peer="${cssEscape(slider.dataset.cardVolumePeer)}"]`);
-      if (panelSlider) { panelSlider.value = String(value); panelSlider.nextElementSibling.textContent = `${value}%`; }
-    });
-  });
 
   els.voiceGrid.querySelectorAll('[data-watch-stream-peer]').forEach(button => {
     button.addEventListener('click', () => resumeWatchingStream(button.dataset.watchStreamPeer));
@@ -4829,20 +4888,21 @@ function renderScreenGrid() {
       tile.className = 'screen-tile';
       tile.dataset.participantId = participant.id;
       tile.innerHTML = `
-        <div class="screen-label"><span class="live-dot"></span><strong></strong><em>LIVE</em><small class="screen-quality"></small></div>
         <video autoplay playsinline></video>
+        <div class="screen-label"><span class="live-pill"><span class="live-dot"></span>LIVE</span><strong></strong><small class="screen-quality"></small><span class="screen-viewers"></span></div>
         <div class="screen-toolbar">
-          <button data-screen-action="focus" class="icon-stream-action" title="Фокус"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
-          <button data-screen-action="pip" class="icon-stream-action" title="Картинка в картинке"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="5" rx="1"/></svg></button>
-          <button data-screen-action="quality" class="local-stream-only icon-stream-action" title="Качество"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1z"/></svg></button>
-          <button data-screen-action="hide-self-preview" class="local-stream-only icon-stream-action" title="Скрыть свой предпросмотр"><svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 4.2A10.8 10.8 0 0 1 12 4c5 0 9 4 10 8a12 12 0 0 1-2.1 4.2M6.6 6.6A11.8 11.8 0 0 0 2 12c1 4 5 8 10 8 1.4 0 2.7-.3 3.8-.8"/></svg></button>
-          <button data-screen-action="stop-watching" class="remote-stream-only icon-stream-action danger-soft" title="Не смотреть этот стрим"><svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 4.2A10.8 10.8 0 0 1 12 4c5 0 9 4 10 8a12 12 0 0 1-2.1 4.2M6.6 6.6A11.8 11.8 0 0 0 2 12c1 4 5 8 10 8 1.4 0 2.7-.3 3.8-.8"/></svg></button>
-          <button data-screen-action="fullscreen" class="icon-stream-action" title="Полный экран"><svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg></button>
           <div class="screen-volume-control">
-            <button data-screen-action="mute-stream" class="screen-audio-button" title="Звук стрима">🔊</button>
+            <button data-screen-action="mute-stream" class="screen-audio-button" title="Звук стрима">${ICON.vol}</button>
             <input data-stream-volume type="range" min="0" max="100" step="5" value="100" title="Громкость стрима" />
             <output>100%</output>
           </div>
+          <span class="screen-toolbar-spacer"></span>
+          <button data-screen-action="quality" class="local-stream-only icon-stream-action" title="Качество трансляции">${ICON.gear}</button>
+          <button data-screen-action="hide-self-preview" class="local-stream-only icon-stream-action" title="Скрыть свой предпросмотр">${ICON.eyeOff}</button>
+          <button data-screen-action="stop-watching" class="remote-stream-only icon-stream-action" title="Перестать смотреть">${ICON.eyeOff}</button>
+          <button data-screen-action="pip" class="icon-stream-action" title="Картинка в картинке">${ICON.pip}</button>
+          <button data-screen-action="focus" class="icon-stream-action" title="Фокус">${ICON.focus}</button>
+          <button data-screen-action="fullscreen" class="icon-stream-action" title="Полный экран">${ICON.full}</button>
         </div>`;
       els.screenGrid.appendChild(tile);
     }
@@ -4860,7 +4920,7 @@ function renderScreenGrid() {
       viewersEl.className = 'screen-viewers';
       tile.querySelector('.screen-label')?.appendChild(viewersEl);
     }
-    viewersEl.textContent = `👁 ${viewerList.length}`;
+    viewersEl.innerHTML = `${ICON.eye}${viewerList.length}`;
     viewersEl.title = viewerList.length ? `Смотрят: ${viewerList.map(p => p.name || 'Участник').join(', ')}` : 'Пока никто не смотрит';
     const quality = tile.querySelector('.screen-quality');
     const video = tile.querySelector('video');
@@ -4886,7 +4946,8 @@ function renderScreenGrid() {
     const volumeOutput = tile.querySelector('.screen-volume-control output');
     audioButton.disabled = isSelf || !hasAudio;
     volumeInput.disabled = isSelf || !hasAudio;
-    audioButton.textContent = !hasAudio ? '∅' : streamMuted ? '🔇' : '🔊';
+    audioButton.innerHTML = !hasAudio ? ICON.volNone : streamMuted ? ICON.volOff : ICON.vol;
+    tile.classList.toggle('no-audio', !hasAudio || isSelf);
     audioButton.title = !hasAudio ? 'В этом стриме нет звука' : streamMuted ? 'Включить звук стрима' : 'Выключить звук стрима';
     volumeInput.value = String(streamVolume);
     volumeOutput.textContent = hasAudio && !isSelf ? `${streamVolume}%` : '—';
@@ -5000,24 +5061,38 @@ function renderControls() {
   els.screenButton.title = screenTitle;
   els.screenButton.setAttribute('aria-label', screenTitle);
   const screenLabel = els.screenButton.querySelector('.btn-label');
-  if (screenLabel) screenLabel.textContent = screenStream ? 'Остановить показ' : 'Показать экран';
+  if (screenLabel) screenLabel.textContent = screenStream ? 'Стоп' : 'Экран';
+  renderVoiceDock();
+}
+
+// Sidebar "voice connected" panel: route, ping to the host, screen share and leave.
+function renderVoiceDock() {
+  if (!els.voiceDock) return;
+  els.voiceDock.hidden = !currentRoom;
+  if (!currentRoom) return;
+  const rtt = Number.isFinite(serverRttMs) ? serverRttMs : null;
+  const level = rtt === null ? 'wait' : rtt < 80 ? 'good' : rtt < 160 ? 'ok' : 'bad';
+  els.voiceDock.dataset.level = level;
+  if (els.voiceDockState) els.voiceDockState.textContent = socket?.connected ? 'Голос подключён' : 'Переподключение…';
+  if (els.voiceDockRoom) els.voiceDockRoom.textContent = `${currentRoom.name}${rtt === null ? '' : ` · ${rtt} мс`}`;
+  if (els.voiceDockSignal) els.voiceDockSignal.title = rtt === null ? 'Измеряю пинг до сервера' : `Пинг до сервера: ${rtt} мс`;
 }
 
 function renderQuality() {
   const connectedPeers = [...peers.values()].filter(peer => peer.pc.connectionState === 'connected');
   els.peerCount.textContent = String(connectedPeers.length);
 
-  const rtts = connectedPeers.map(peer => peer.rtt).filter(Number.isFinite);
-  els.averageRtt.textContent = rtts.length ? `${Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length)} ms` : '—';
+  els.averageRtt.textContent = Number.isFinite(serverRttMs) ? `${serverRttMs} мс` : '—';
+  renderVoiceDock();
 
   if (!connectedPeers.length) {
-    if (currentRoom && currentRoomMediaMode() === 'auto') els.routeType.textContent = relayProbe.ok ? 'AUTO · TURN READY' : 'AUTO · P2P';
+    if (currentRoom && currentRoomMediaMode() === 'auto') els.routeType.textContent = 'Авто';
     else if (currentRoom && currentRoomMediaMode() === 'p2p') els.routeType.textContent = 'P2P';
-    else els.routeType.textContent = relayProbe.ok ? 'TURN READY' : (compatibilityUpdateOnly ? 'UPDATE ONLY' : '—');
+    else els.routeType.textContent = currentRoom ? 'Через сервер' : (compatibilityUpdateOnly ? 'UPDATE ONLY' : '—');
   } else {
     const mode = currentRoomMediaMode();
-    if (mode === 'auto') { const relayLinks = connectedPeers.filter(peer => peer.relay).length; els.routeType.textContent = relayLinks ? `AUTO · ${relayLinks} TURN` : 'AUTO · P2P'; }
-    else els.routeType.textContent = mode === 'p2p' ? 'P2P' : 'SERVER';
+    if (mode === 'auto') { const relayLinks = connectedPeers.filter(peer => peer.relay).length; els.routeType.textContent = relayLinks ? 'Авто · сервер' : 'Авто · напрямую'; }
+    else els.routeType.textContent = mode === 'p2p' ? 'P2P' : 'Через сервер';
   }
 }
 
@@ -5267,7 +5342,7 @@ function normalizeHotkeys(value) {
 function formatHotkey(accelerator) { return String(accelerator || '').replace('CommandOrControl','Ctrl/Cmd').replaceAll('+',' + '); }
 function renderHotkeyInputs() {
   hotkeys = normalizeHotkeys(hotkeys);
-  const map = { mute:els.hotkeyMuteInput, deafen:els.hotkeyDeafenInput, screen:els.hotkeyScreenInput, games:els.hotkeyGamesInput };
+  const map = { mute:els.hotkeyMuteInput, deafen:els.hotkeyDeafenInput, screen:els.hotkeyScreenInput };
   for (const [action,input] of Object.entries(map)) if (input) { input.value = formatHotkey(hotkeys[action]); input.title = hotkeys[action]; }
 }
 function eventToAccelerator(event) {
@@ -5307,142 +5382,6 @@ function handleGlobalShortcutAction(action){
   if(action==='mute') return toggleMute();
   if(action==='deafen') return toggleDeafen();
   if(action==='screen') return currentRoom ? toggleScreenShare() : toast('Сначала войди в комнату','error');
-  if(action==='games'){switchSideTab('games');if(activeGameState)openGameModal();}
-}
-
-const GAME_CATALOG = [
-  {type:'artillery',icon:'✹',title:'Артиллерия Cataclysm',min:1,max:16,desc:'Вертикальная разрушаемая карта 3200×960, 18 видов оружия, 1000 HP, щиты, платформы, боты и живой прицел противника.'}
-];
-function renderGamesPane(){
-  if(!els.gamesPaneContent)return;if(!currentRoom){els.gamesPaneContent.innerHTML='<div class="panel-empty">Войди в комнату. Игры привязаны к участникам комнаты.</div>';renderSideTabs();return;}
-  if(activeGameState||currentRoom.game){const g=activeGameState||currentRoom.game;els.gamesPaneContent.innerHTML=`<div class="games-hero"><strong>PulseWire Артиллерия</strong><span>Игра идёт вместе с голосовой комнатой. Игровое состояние и боты считаются на хосте.</span></div><div class="active-game-card"><div class="live-line"><span class="live-pill">● LIVE</span><span>${escapeHtml(g.status||'playing')}</span></div><h4>${escapeHtml(g.title||'Игра')}</h4><p>${g.status==='finished'?'Партия завершена. Можно открыть результаты или начать новую.':'Партия активна. Голосовой чат продолжает работать поверх игры.'}</p><button class="primary" data-game-open>Открыть игру</button></div>`;renderSideTabs();return;}
-  const count=participants.length,maxArtilleryBots=Math.max(0,Math.min(12,16-count));if(count===1&&artilleryPickerOptions.bots<1)artilleryPickerOptions.bots=1;artilleryPickerOptions.bots=Math.min(artilleryPickerOptions.bots,maxArtilleryBots);els.gamesPaneContent.innerHTML=`<div class="games-hero"><strong>PulseWire Артиллерия</strong><span>Одна полноценная игра: многоуровневая разрушаемая карта, боты и живой прицел соперника. Ботов можно добавить прямо перед стартом.</span></div><div class="game-picker-grid">${GAME_CATALOG.map(g=>{const isArt=g.type==='artillery',ok=isArt?count>=1:count>=g.min,options=isArt?`<div class="artillery-picker-options"><label><span>Боты</span><select id="artilleryBotCount">${Array.from({length:maxArtilleryBots+1},(_,n)=>n).map(n=>`<option value="${n}" ${n===artilleryPickerOptions.bots?'selected':''}>${n}</option>`).join('')}</select></label><label><span>Сложность</span><select id="artilleryBotDifficulty"><option value="normal" ${artilleryPickerOptions.botDifficulty==='normal'?'selected':''}>Нормальные</option><option value="hard" ${artilleryPickerOptions.botDifficulty==='hard'?'selected':''}>Злые</option><option value="nightmare" ${artilleryPickerOptions.botDifficulty==='nightmare'?'selected':''}>Кошмар</option></select></label></div>`:'';return `<div class="game-picker-card ${isArt?'artillery-picker-card':''}"><div class="game-picker-card-head"><div class="game-picker-icon">${g.icon}</div><div><strong>${g.title}</strong><span>${isArt?'до 16 бойцов · люди + боты':`${g.min}–${g.max} игроков`}</span></div></div><p>${g.desc}</p>${options}<button class="secondary" data-game-start="${g.type}" ${ok?'':'disabled'}>${ok?'Запустить':`Нужно минимум ${g.min}`}</button></div>`;}).join('')}</div>`;renderSideTabs();
-}
-function handleGamesPaneClick(event){const start=event.target.closest('[data-game-start]');if(start){if(!socket?.connected||!currentRoom)return toast('Сначала подключись к комнате','error');const type=start.dataset.gameStart;let options={};if(type==='artillery'){artilleryPickerOptions.bots=Math.max(0,Math.min(12,Number(document.getElementById('artilleryBotCount')?.value)||0));if(participants.length+artilleryPickerOptions.bots<2)artilleryPickerOptions.bots=1;artilleryPickerOptions.botDifficulty=String(document.getElementById('artilleryBotDifficulty')?.value||'hard');options={...artilleryPickerOptions};}pendingGameOpen=true;start.disabled=true;start.textContent='Запускаю…';socket.emit('game-start',{type,options});if(pendingGameTimer)clearTimeout(pendingGameTimer);pendingGameTimer=setTimeout(()=>{if(!pendingGameOpen)return;pendingGameOpen=false;pendingGameTimer=null;renderGamesPane();toast('Хост не вернул состояние игры. Обнови Host/Server до 2.7.2.','error');},4500);return;}if(event.target.closest('[data-game-open]'))openGameModal();}
-function sendGameAction(action){if(!socket?.connected||!currentRoom||!activeGameState)return toast('Игра не синхронизирована с Host','error');socket.emit('game-action',action||{});}
-function openGameModal(){if(!activeGameState)return toast('Состояние игры ещё не получено','error');showModal('gameModal');renderGameStage();}
-function renderGameStage(){
-  const state=activeGameState;if(!state){els.gameStage.innerHTML='<div class="game-empty">Артиллерия ещё не запущена.</div>';return;}
-  els.gameModalTitle.textContent=state.title||'PulseWire Артиллерия';
-  els.gameModalSubtitle.textContent=`CATACLYSM · ${state.data?.players?.length||0} бойцов · поле ${state.data?.world?.width||3200}×${state.data?.world?.height||960}`;
-  els.gameRestartButton.hidden=false;els.gameStopButton.hidden=!(canManageRoom()||state.status==='finished');
-  try{if(state.type!=='artillery')throw new Error('На этом Host доступна только Артиллерия');renderArtilleryGame(state.data||{});refreshRangeVisuals(els.gameStage);}catch(error){console.error('Game render failed',error);els.gameStage.innerHTML=`<div class="game-empty"><strong>Ошибка рендера Артиллерии</strong><br>${escapeHtml(error?.message||String(error))}</div>`;toast(`Артиллерия запущена на Host, но UI упал: ${error?.message||error}`,'error');}
-}
-function artilleryWorld(d){return{width:Number(d?.world?.width)||3200,height:Number(d?.world?.height)||960,terrainStep:Number(d?.world?.terrainStep)||5};}
-function terrainYClient(d,x){const world=artilleryWorld(d),xx=Math.max(0,Math.min(world.width,x)),idx=xx/world.terrainStep,a=Math.floor(idx),b=Math.min(d.terrain.length-1,a+1);let y=d.terrain[a]+(d.terrain[b]-d.terrain[a])*(idx-a);for(const c of d.craters||[]){const dx=xx-c.x;if(Math.abs(dx)<c.r){const depth=Math.sqrt(Math.max(0,c.r*c.r-dx*dx))*.68;y=Math.max(y,c.y+depth);}}return y;}
-function artilleryWeaponSpec(d,id=artilleryAim.weapon){return(d.weaponCatalog||[]).find(w=>w.id===id)||(d.weaponCatalog||[])[0]||{id:'bazooka',title:'Базука',icon:'🚀',ammo:null,mode:'ballistic',speed:3.45,gravity:78,wind:12,radius:56,color:'#ffd166'};}
-function artilleryMine(d){return d?.status==='playing'&&d.currentPlayerId===activeGameState?.viewerId&&!artillerySelf(d)?.isBot;}
-function artillerySelf(d){return(d?.players||[]).find(p=>p.id===activeGameState?.viewerId);}
-function artilleryShotFlightMs(shot){if(!shot)return 0;if(['airstrike','orbital','meteor'].includes(shot.weapon))return 720;if(['teleport','mine'].includes(shot.weapon))return 240;if(['railgun','plasma'].includes(shot.weapon))return 260;return Math.max(420,Math.min(1600,330+(shot.trajectory?.length||0)*5));}
-function artillerySyncTurnAim(d){if(artilleryVisual.turnPlayerId===d.currentPlayerId)return;artilleryVisual.turnPlayerId=d.currentPlayerId||'';artilleryVisual.cameraReady=false;artilleryVisual.cameraManual=false;if(!artilleryMine(d))return;const self=artillerySelf(d);if(!self)return;const enemy=(d.players||[]).filter(p=>p.alive&&p.id!==self.id).sort((a,b)=>Math.abs(a.x-self.x)-Math.abs(b.x-self.x))[0];artilleryAim.angle=enemy?(enemy.x>=self.x?45:135):45;artilleryAim.power=72;artilleryAim.targetX=enemy?.x||artilleryWorld(d).width/2;const allowed=d.actions?.weapons||[];if(!allowed.includes(artilleryAim.weapon))artilleryAim.weapon=allowed[0]||'bazooka';}
-function artilleryAmmoLabel(d,spec){if(spec.ammo===null)return'∞';return String(Number(d.selfAmmo?.[spec.id]||0));}
-function artilleryWeaponAvailable(d,spec){return spec.ammo===null||Number(d.selfAmmo?.[spec.id]||0)>0;}
-function artilleryMoveLabel(d){return`${Math.max(0,Number(d.actions?.moveRemaining||0))}/${Number(d.world?.movePerTurn||250)}`;}
-function artilleryTargetMode(spec){return['target','teleport','mine'].includes(spec?.mode);}
-function artilleryPlayerYClient(d,p){return Number.isFinite(Number(p?.y))?Number(p.y):terrainYClient(d,p?.x||0);}
-function artilleryPlatformSegments(p){let segs=[[p.x1,p.x2]];for(const h of p.holes||[]){const a=h.x-h.r,b=h.x+h.r,next=[];for(const [s,e] of segs){if(b<=s||a>=e)next.push([s,e]);else{if(a>s+4)next.push([s,a]);if(b<e-4)next.push([b,e]);}}segs=next;}return segs;}
-function artillerySurfaceYsClient(d,x){const ys=[terrainYClient(d,x)];for(const p of d.platforms||[]){if(x<p.x1||x>p.x2)continue;if((p.holes||[]).some(h=>Math.abs(x-h.x)<h.r))continue;ys.push(Number(p.y));}return ys.sort((a,b)=>a-b);}
-function artilleryTopSurfaceClient(d,x){return artillerySurfaceYsClient(d,x)[0]??terrainYClient(d,x);}
-function artillerySolidClient(d,x,y){if(y>=terrainYClient(d,x))return true;for(const p of d.platforms||[]){if(x<p.x1||x>p.x2||(p.holes||[]).some(h=>Math.abs(x-h.x)<h.r))continue;if(y>=p.y&&y<=p.y+(p.thickness||30))return true;}return false;}
-function artilleryBiomeName(id){return{highlands:'Высокогорье',desert:'Пустошь',arctic:'Арктика',volcanic:'Вулканика'}[id]||'Поле боя';}
-function artilleryPlayerName(playerId,d=activeGameState?.data){const p=d?.players?.find?.(x=>x.id===playerId);return p?.name||'—';}
-function renderArtilleryGame(d){
-  artillerySyncTurnAim(d);const mine=artilleryMine(d),self=artillerySelf(d),allowed=d.actions?.weapons||[];if(mine&&!allowed.includes(artilleryAim.weapon))artilleryAim.weapon=allowed[0]||'bazooka';const weapon=artilleryWeaponSpec(d),targeted=artilleryTargetMode(weapon),windArrow=Math.abs(d.wind)<.08?'•':d.wind>0?'→':'←',winner=d.players?.find(p=>p.id===d.winnerId),maxHealth=Math.max(1,Number(d.maxHealth)||1000),maxShield=Math.max(1,Number(d.maxShield)||650);
-  const roster=(d.players||[]).map(p=>{const hpPct=Math.max(0,Math.min(100,(Number(p.health)||0)/maxHealth*100)),shieldPct=Math.max(0,Math.min(100,(Number(p.shield)||0)/maxShield*100));return`<div class="artillery-player ${p.id===d.currentPlayerId?'current':''} ${p.alive?'':'dead'}"><div class="artillery-player-line"><strong>${p.isBot?'🤖 ':''}${escapeHtml(p.name)}${p.id===activeGameState.viewerId?' · ты':''}</strong><span>${p.kills||0} K · ${p.damageDone||0} DMG</span></div><div class="artillery-health"><i style="width:${hpPct}%"></i></div>${p.shield?`<div class="artillery-shield"><i style="width:${shieldPct}%"></i></div>`:''}<small>${p.alive?`${p.health} HP${p.shield?` · 🛡 ${p.shield}`:''}${p.fury?' · 🔥':''}`:'выбыл'}${p.isBot?` · ${escapeHtml(p.botDifficulty||'hard')}`:''}</small></div>`;}).join('');
-  const weaponButtons=(d.weaponCatalog||[]).map(spec=>{const available=artilleryWeaponAvailable(d,spec),selected=spec.id===artilleryAim.weapon;return`<button class="artillery-weapon ${selected?'selected':''}" data-artillery-weapon="${spec.id}" ${mine&&available?'':'disabled'} title="${escapeHtml(spec.title)} · ${escapeHtml(spec.desc||'')}"><span>${spec.icon}</span><strong>${escapeHtml(spec.title)}</strong><em>${artilleryAmmoLabel(d,spec)}</em></button>`;}).join('');
-  els.gameStage.innerHTML=`<div class="game-layout artillery-layout"><div class="game-board artillery-board"><div class="artillery-wrap"><canvas id="artilleryCanvas" class="artillery-canvas" width="1280" height="680"></canvas><div class="artillery-hud"><div class="artillery-hud-left"><div class="artillery-pill artillery-wind">Ветер ${windArrow} ${Math.abs(d.wind).toFixed(2)}</div><div class="artillery-pill">Ход ${d.turnNumber||1}</div><div class="artillery-pill">${artilleryBiomeName(d.biome)}</div><div class="artillery-pill artillery-rage">Урон ×${Number(d.damageScale||1).toFixed(2)}</div></div><div class="artillery-pill artillery-message">${escapeHtml(d.message||'')}</div></div><div class="artillery-canvas-help">${mine?(targeted?'ЛКМ/мышь — цель · '+artilleryCameraHelp():'Мышь — угол · пунктир — траектория · '+artilleryCameraHelp()):artilleryCameraHelp()}</div></div></div><aside class="game-sidebar artillery-sidebar"><div class="game-info-card artillery-turn-card"><span class="eyebrow">${d.status==='finished'?'БОЙ ОКОНЧЕН':'СЕЙЧАС ХОДИТ'}</span><strong>${escapeHtml(d.status==='finished'?(winner?`${winner.name} победил`:'Ничья'):artilleryPlayerName(d.currentPlayerId,d))}</strong><p>${mine?'Твой ход. Ящики дают лечение, щит, движение, усиление и боеприпасы.':d.players?.find(p=>p.id===d.currentPlayerId)?.isBot?'Бот считает траекторию на сервере. Можешь осуждать его решения вслух.':'Наблюдаем за чужим архитектурным решением в области баллистики.'}</p></div><div class="game-info-card artillery-roster">${roster}</div><div class="game-info-card artillery-controls"><div class="artillery-card-title"><strong>Перемещение</strong><span>${mine?artilleryMoveLabel(d):'—'} очков</span></div><div class="artillery-move-grid"><button data-game-action="jump-left" ${mine?'':'disabled'}>↖<small>прыжок</small></button><button data-game-action="move-left" ${mine?'':'disabled'}>←<small>идти</small></button><button data-game-action="move-right" ${mine?'':'disabled'}>→<small>идти</small></button><button data-game-action="jump-right" ${mine?'':'disabled'}>↗<small>прыжок</small></button></div></div><div class="game-info-card artillery-controls"><div class="artillery-card-title"><strong>Арсенал · 18</strong><span>${weapon.icon} ${escapeHtml(weapon.title)}</span></div><div class="artillery-weapon-desc">${escapeHtml(weapon.desc||'')}</div><div class="artillery-weapons">${weaponButtons}</div></div><div class="game-info-card artillery-controls"><div class="artillery-card-title"><strong>${targeted?'Целеуказание':'Наведение'}</strong><span>${targeted?`X ${Math.round(artilleryAim.targetX)}`:`${artilleryAim.angle}° · ${artilleryAim.power}%`}</span></div><div class="artillery-control-row ${targeted?'disabled':''}"><span>Угол</span><input id="artilleryAngle" type="range" min="5" max="175" step="1" value="${artilleryAim.angle}" ${mine&&!targeted?'':'disabled'}><output>${artilleryAim.angle}°</output></div><div class="artillery-control-row ${targeted||weapon.mode==='hitscan'?'disabled':''}"><span>Сила</span><input id="artilleryPower" type="range" min="20" max="100" step="1" value="${artilleryAim.power}" ${mine&&!targeted&&weapon.mode!=='hitscan'?'':'disabled'}><output>${weapon.mode==='hitscan'?'MAX':`${artilleryAim.power}%`}</output></div><div class="artillery-fire-row"><button class="primary artillery-fire" data-game-action="fire" ${mine?'':'disabled'}>${weapon.icon} ${['teleport','mine'].includes(weapon.mode)?'ПРИМЕНИТЬ':'ОГОНЬ'} · ${escapeHtml(weapon.title)}</button><button class="secondary artillery-skip" data-game-action="skip" ${mine?'':'disabled'} title="Передать ход">⇥</button></div><div class="artillery-keys"><span><kbd>A</kbd><kbd>D</kbd> ходьба</span><span><kbd>Shift</kbd>+A/D прыжок</span><span><kbd>←</kbd><kbd>→</kbd> угол</span><span><kbd>↑</kbd><kbd>↓</kbd> сила</span><span><kbd>Q</kbd><kbd>E</kbd> оружие</span><span><kbd>Space</kbd> огонь</span><span><kbd>ПКМ</kbd> камера</span><span><kbd>F</kbd> к бойцу</span></div></div></aside></div>`;renderArtilleryCanvas(d);
-}
-function artilleryPredictSharedAim(d, aim, shooter){const saved={...artilleryAim},state=activeGameState,viewer=state?.viewerId;try{artilleryAim={angle:Number(aim?.angle||45),power:Number(aim?.power||70),weapon:String(aim?.weapon||'bazooka'),targetX:Number(aim?.targetX||shooter?.x||0)};if(state)state.viewerId=shooter?.id;return artilleryPredict(d);}finally{artilleryAim=saved;if(state)state.viewerId=viewer;}}
-function artilleryPredict(d){
-  const self=artillerySelf(d),spec=artilleryWeaponSpec(d);if(!self)return null;const world=artilleryWorld(d),targetX=Math.max(38,Math.min(world.width-38,artilleryAim.targetX)),selfY=artilleryPlayerYClient(d,self);
-  if(artilleryTargetMode(spec)){const ty=artilleryTopSurfaceClient(d,targetX);return{points:spec.mode==='target'?[{x:targetX,y:0},{x:targetX,y:ty}]:[],impact:{x:targetX,y:ty},targeted:true,mode:spec.mode};}
-  if(spec.mode==='hitscan'){const rad=artilleryAim.angle*Math.PI/180,dx=Math.cos(rad)*4,dy=-Math.sin(rad)*4;let x=self.x,y=selfY-22,impact={x,y};const points=[{x,y}];for(let step=0;step<900;step+=1){x+=dx;y+=dy;if(step%5===0)points.push({x,y});if(x<0||x>world.width||y<0||y>world.height){impact={x:Math.max(0,Math.min(world.width,x)),y:Math.max(0,Math.min(world.height,y))};break;}if(step>7){let hit=false;for(const p of d.players||[]){if(!p.alive||p.id===self.id)continue;const py=artilleryPlayerYClient(d,p)-17;if(Math.hypot(x-p.x,y-py)<16){impact={x,y};hit=true;break;}}if(hit)break;}if(step>6&&artillerySolidClient(d,x,y)){impact={x,y};break;}}return{points,impact,hitscan:true};}
-  const rad=artilleryAim.angle*Math.PI/180;let x=self.x,y=selfY-22,vx=Math.cos(rad)*artilleryAim.power*spec.speed,vy=-Math.sin(rad)*artilleryAim.power*spec.speed;const dt=.035,points=[],windAcc=d.wind*spec.wind;let impact={x,y},bounces=Number(spec.bounces||0);
-  for(let step=0;step<1900;step+=1){vx+=windAcc*dt;vy+=spec.gravity*dt;x+=vx*dt;y+=vy*dt;if(step%4===0)points.push({x,y});if(x<0||x>world.width||y>world.height+100){impact={x:Math.max(0,Math.min(world.width,x)),y:Math.min(world.height-8,y)};break;}if(y<-160)continue;let hit=false;if(step>10){for(const p of d.players||[]){if(!p.alive)continue;const py=artilleryPlayerYClient(d,p)-17;if(Math.hypot(x-p.x,y-py)<17){impact={x,y};hit=true;break;}}}if(hit)break;if(step>8&&artillerySolidClient(d,x,y)){if(bounces>0&&Math.abs(vy)>36){bounces-=1;y-=4;vy=-Math.abs(vy)*.58;vx*=.72;points.push({x,y});continue;}impact={x,y};break;}}
-  return{points,impact};
-}
-function artillerySeedFloat(seed,index){const n=Math.sin((Number(seed)||1)*.00013+index*91.731)*43758.5453;return n-Math.floor(n);}
-function artilleryDisplayedPlayer(d,p,now){const m=d.lastMove;if(!m||m.playerId!==p.id||artilleryVisual.moveId!==m.id)return{x:p.x,y:artilleryPlayerYClient(d,p)-17};const duration=m.teleport?210:340,t=Math.max(0,Math.min(1,(now-artilleryVisual.moveStartedAt)/duration)),smooth=t*t*(3-2*t),x=m.fromX+(m.toX-m.fromX)*smooth;let y=m.fromY+(m.toY-m.fromY)*smooth-17;if(m.jump)y-=Math.sin(Math.PI*t)*(m.teleport?110:52);return{x,y};}
-function artilleryViewport(d,focusX=null,focusY=null){const world=artilleryWorld(d),zoom=Math.max(.55,Math.min(1.8,Number(artilleryVisual.cameraZoom)||1)),baseWidth=1100,baseHeight=640,width=Math.min(world.width,baseWidth/zoom),height=Math.min(world.height,baseHeight/zoom),cur=d.players?.find(p=>p.id===d.currentPlayerId),defaultFocus=cur?.x||world.width/2,defaultY=artilleryPlayerYClient(d,cur||{x:defaultFocus}),fx=Number.isFinite(focusX)?focusX:defaultFocus,fy=Number.isFinite(focusY)?focusY:defaultY;return{width,height,x:Math.max(0,Math.min(world.width-width,fx-width/2)),y:Math.max(0,Math.min(world.height-height,fy-height*.52))};}
-function artilleryClampCamera(d){const world=artilleryWorld(d),view=artilleryViewport(d);artilleryVisual.cameraX=Math.max(0,Math.min(Math.max(0,world.width-view.width),Number(artilleryVisual.cameraX)||0));artilleryVisual.cameraY=Math.max(0,Math.min(Math.max(0,world.height-view.height),Number(artilleryVisual.cameraY)||0));return view;}
-function artillerySetManualCamera(d,x,y){artilleryVisual.cameraManual=true;artilleryVisual.cameraReady=true;artilleryVisual.cameraX=Number(x)||0;artilleryVisual.cameraY=Number(y)||0;artilleryClampCamera(d);renderArtilleryCanvas(d);}
-function artilleryPanCamera(d,dx,dy){const view=artilleryClampCamera(d);artillerySetManualCamera(d,artilleryVisual.cameraX+dx,artilleryVisual.cameraY+dy);return view;}
-function artilleryFocusCamera(d,who=null){const world=artilleryWorld(d),p=who||artillerySelf(d)||d.players?.find(x=>x.id===d.currentPlayerId);artilleryVisual.cameraManual=false;artilleryVisual.cameraReady=true;const view=artilleryViewport(d,p?.x||world.width/2,artilleryPlayerYClient(d,p||{x:world.width/2}));artilleryVisual.cameraX=view.x;artilleryVisual.cameraY=view.y;renderArtilleryCanvas(d);}
-function artilleryZoomCamera(event,canvas,d,direction){const oldView=artilleryClampCamera(d),r=canvas.getBoundingClientRect(),rx=Math.max(0,Math.min(1,(event.clientX-r.left)/Math.max(1,r.width))),ry=Math.max(0,Math.min(1,(event.clientY-r.top)/Math.max(1,r.height))),anchorX=artilleryVisual.cameraX+rx*oldView.width,anchorY=artilleryVisual.cameraY+ry*oldView.height;artilleryVisual.cameraZoom=Math.max(.55,Math.min(1.8,(Number(artilleryVisual.cameraZoom)||1)*(direction>0?1.12:.892857)));const newView=artilleryViewport(d);artillerySetManualCamera(d,anchorX-rx*newView.width,anchorY-ry*newView.height);}
-function artilleryCameraHelp(){return `ПКМ + drag — камера · колесо — zoom · Shift+колесо — сила · F — к бойцу · Ctrl+WASD/стрелки — камера`; }
-function drawArtilleryReticle(ctx,x,y,color='#dff6ff',size=16){ctx.save();ctx.strokeStyle=color;ctx.lineWidth=2;ctx.globalAlpha=.95;ctx.beginPath();ctx.arc(x,y,size,0,Math.PI*2);ctx.stroke();ctx.beginPath();ctx.moveTo(x-size-8,y);ctx.lineTo(x-size+3,y);ctx.moveTo(x+size-3,y);ctx.lineTo(x+size+8,y);ctx.moveTo(x,y-size-8);ctx.lineTo(x,y-size+3);ctx.moveTo(x,y+size-3);ctx.lineTo(x,y+size+8);ctx.stroke();ctx.restore();}
-function artilleryPlayerSkin(p){
-  const palettes=[['#6fe0ff','#124f72','#bdf4ff','#ffcf66'],['#ff83bd','#7b2458','#ffd4e8','#8df0bd'],['#c59bff','#5a3690','#eadbff','#ffb45e'],['#93e66f','#326c39','#d8ffc8','#ffd25f'],['#ff9b6e','#8b3f2b','#ffe1cf','#75d8ff'],['#f1d66f','#80652a','#fff1ac','#d589ff']];
-  let h=0;for(const ch of String(p.id||p.name||''))h=(h*31+ch.charCodeAt(0))>>>0;return{palette:palettes[h%palettes.length],gear:h%6,face:(h>>>3)%4};
-}
-function drawArtilleryPlayer(ctx,d,p,pos,mine,now){
-  const active=p.id===d.currentPlayerId,skin=artilleryPlayerSkin(p),[body,dark,light,accent]=skin.palette;ctx.save();ctx.globalAlpha=p.alive?1:.25;
-  if(p.shield>0&&p.alive){ctx.strokeStyle='rgba(93,194,255,.58)';ctx.lineWidth=3;ctx.beginPath();ctx.arc(pos.x,pos.y-5,25+Math.sin(now/220)*1.8,0,Math.PI*2);ctx.stroke();}
-  if(active&&p.alive){const pulse=26+Math.sin(now/180)*3;ctx.strokeStyle=p.isBot?'rgba(239,136,255,.8)':'rgba(255,220,100,.78)';ctx.lineWidth=2;ctx.beginPath();ctx.arc(pos.x,pos.y-7,pulse,0,Math.PI*2);ctx.stroke();}
-  ctx.fillStyle='rgba(0,0,0,.30)';ctx.beginPath();ctx.ellipse(pos.x,pos.y+17,20,5.5,0,0,Math.PI*2);ctx.fill();
-  // boots
-  ctx.fillStyle=dark;ctx.beginPath();ctx.roundRect(pos.x-12,pos.y+9,10,9,4);ctx.roundRect(pos.x+2,pos.y+9,10,9,4);ctx.fill();
-  // rounded body + belly
-  const g=ctx.createLinearGradient(pos.x-12,pos.y-12,pos.x+12,pos.y+14);g.addColorStop(0,light);g.addColorStop(.42,body);g.addColorStop(1,dark);ctx.fillStyle=g;ctx.beginPath();ctx.roundRect(pos.x-13,pos.y-13,26,29,10);ctx.fill();
-  ctx.fillStyle='rgba(255,255,255,.2)';ctx.beginPath();ctx.ellipse(pos.x-4,pos.y+2,5,9,-.3,0,Math.PI*2);ctx.fill();
-  // head
-  ctx.fillStyle=body;ctx.beginPath();ctx.arc(pos.x,pos.y-18,12,0,Math.PI*2);ctx.fill();ctx.fillStyle=light;ctx.beginPath();ctx.ellipse(pos.x-3,pos.y-21,5,4,-.2,0,Math.PI*2);ctx.fill();
-  // eyes / face
-  ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(pos.x-4,pos.y-19,1.5,0,Math.PI*2);ctx.arc(pos.x+4,pos.y-19,1.5,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#283441';ctx.lineWidth=1.4;ctx.beginPath();if(skin.face===0){ctx.arc(pos.x,pos.y-15,4,.15*Math.PI,.85*Math.PI);}else if(skin.face===1){ctx.moveTo(pos.x-4,pos.y-14);ctx.lineTo(pos.x+4,pos.y-14);}else{ctx.arc(pos.x,pos.y-12,4,1.15*Math.PI,1.85*Math.PI);}ctx.stroke();
-  // gear variants
-  if(skin.gear===0||p.isBot){ctx.fillStyle=p.isBot?'#8b65d8':dark;ctx.beginPath();ctx.arc(pos.x,pos.y-21,13,Math.PI,Math.PI*2);ctx.fill();ctx.fillRect(pos.x-13,pos.y-21,26,4);if(p.isBot){ctx.fillStyle='#ff6be6';ctx.fillRect(pos.x-5,pos.y-27,10,3);}}
-  else if(skin.gear===1){ctx.strokeStyle=accent;ctx.lineWidth=4;ctx.beginPath();ctx.arc(pos.x,pos.y-19,13,Math.PI*1.05,Math.PI*1.95);ctx.stroke();ctx.fillStyle=accent;ctx.fillRect(pos.x+9,pos.y-22,8,4);}
-  else if(skin.gear===2){ctx.fillStyle=dark;ctx.fillRect(pos.x-13,pos.y-24,26,5);ctx.fillStyle=accent;ctx.beginPath();ctx.moveTo(pos.x+12,pos.y-22);ctx.lineTo(pos.x+24,pos.y-18);ctx.lineTo(pos.x+13,pos.y-17);ctx.closePath();ctx.fill();}
-  else if(skin.gear===3){ctx.strokeStyle='#0b111a';ctx.lineWidth=3;ctx.beginPath();ctx.arc(pos.x-4,pos.y-19,5,0,Math.PI*2);ctx.arc(pos.x+6,pos.y-19,5,0,Math.PI*2);ctx.stroke();ctx.beginPath();ctx.moveTo(pos.x+1,pos.y-19);ctx.lineTo(pos.x+1,pos.y-19);ctx.stroke();}
-  else if(skin.gear===4){ctx.fillStyle=accent;ctx.beginPath();ctx.roundRect(pos.x-13,pos.y-11,26,6,3);ctx.fill();ctx.fillRect(pos.x+9,pos.y-7,5,13);}
-  else{ctx.strokeStyle=accent;ctx.lineWidth=3;ctx.beginPath();ctx.arc(pos.x,pos.y-19,14,Math.PI*1.03,Math.PI*1.97);ctx.stroke();ctx.fillStyle=accent;ctx.beginPath();ctx.roundRect(pos.x+10,pos.y-21,6,10,3);ctx.fill();}
-  const shared=active&&d.currentAim?.playerId===p.id?d.currentAim:null;const aimAngle=active?(p.id===activeGameState.viewerId&&mine?artilleryAim.angle:Number(shared?.angle??(p.x<(d.world?.width||3200)/2?38:142))):(p.x<(d.world?.width||3200)/2?38:142),rad=aimAngle*Math.PI/180;
-  ctx.strokeStyle='#e9f3ff';ctx.lineWidth=4;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(pos.x,pos.y-7);ctx.lineTo(pos.x+Math.cos(rad)*25,pos.y-7-Math.sin(rad)*25);ctx.stroke();ctx.strokeStyle=accent;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(pos.x+Math.cos(rad)*23,pos.y-7-Math.sin(rad)*23);ctx.lineTo(pos.x+Math.cos(rad)*31,pos.y-7-Math.sin(rad)*31);ctx.stroke();
-  ctx.font='800 12px system-ui,sans-serif';ctx.textAlign='center';ctx.fillStyle='#fff';ctx.shadowColor='rgba(0,0,0,.9)';ctx.shadowBlur=5;ctx.fillText(`${p.isBot?'AI ':''}${p.name}`,pos.x,pos.y-46);ctx.shadowBlur=0;const maxHealth=Math.max(1,Number(d.maxHealth)||1000),hpPct=Math.max(0,Math.min(1,(Number(p.health)||0)/maxHealth));ctx.fillStyle='rgba(0,0,0,.62)';ctx.fillRect(pos.x-28,pos.y-38,56,5);ctx.fillStyle=hpPct>.55?'#62d6a7':hpPct>.25?'#f7c95f':'#ff6572';ctx.fillRect(pos.x-28,pos.y-38,56*hpPct,5);if(p.fury){ctx.fillStyle='#ff9b49';ctx.font='12px system-ui';ctx.fillText('🔥',pos.x+22,pos.y-20);}ctx.restore();
-}
-function artilleryPalette(biome){return{desert:{sky1:'#16131d',sky2:'#6b3d39',sky3:'#d28b57',ground1:'#8b5d35',ground2:'#5b3f2b',ground3:'#2f261f',ridge:['rgba(58,38,49,.62)','rgba(81,52,47,.76)','rgba(92,61,43,.82)'],edge:'#d1a45f'},arctic:{sky1:'#071929',sky2:'#245473',sky3:'#9fbec6',ground1:'#799aa3',ground2:'#425e68',ground3:'#1e333d',ridge:['rgba(30,55,75,.55)','rgba(42,78,91,.72)','rgba(62,96,102,.8)'],edge:'#d6f4ff'},volcanic:{sky1:'#120d17',sky2:'#49202b',sky3:'#8e4637',ground1:'#54352f',ground2:'#342723',ground3:'#1a1919',ridge:['rgba(42,22,31,.64)','rgba(64,31,32,.76)','rgba(78,42,33,.82)'],edge:'#dc7350'},highlands:{sky1:'#071426',sky2:'#173b5a',sky3:'#6f8b8b',ground1:'#315d38',ground2:'#244c32',ground3:'#17251f',ridge:['rgba(20,42,61,.55)','rgba(20,56,68,.72)','rgba(24,68,62,.76)'],edge:'#8ebe67'}}[biome]||artilleryPalette('highlands');}
-function drawArtilleryMinimap(ctx,canvas,d,viewX,viewY,viewWidth,viewHeight){const world=artilleryWorld(d),w=280,h=82,x=16,y=canvas.height-h-16,sx=w/world.width,sy=(h-10)/world.height;ctx.save();ctx.fillStyle='rgba(3,8,15,.82)';ctx.strokeStyle='rgba(255,255,255,.16)';ctx.lineWidth=1;ctx.beginPath();ctx.roundRect(x,y,w,h,9);ctx.fill();ctx.stroke();ctx.save();ctx.beginPath();ctx.rect(x+4,y+4,w-8,h-8);ctx.clip();ctx.fillStyle='rgba(89,132,105,.36)';ctx.beginPath();ctx.moveTo(x,y+h);for(let wx=0;wx<=world.width;wx+=15)ctx.lineTo(x+wx*sx,y+terrainYClient(d,wx)*sy);ctx.lineTo(x+w,y+h);ctx.closePath();ctx.fill();ctx.strokeStyle='rgba(210,225,230,.52)';ctx.lineWidth=2;for(const pf of d.platforms||[])for(const [a,b] of artilleryPlatformSegments(pf)){ctx.beginPath();ctx.moveTo(x+a*sx,y+pf.y*sy);ctx.lineTo(x+b*sx,y+pf.y*sy);ctx.stroke();}for(const p of d.players||[]){if(!p.alive)continue;ctx.fillStyle=p.isBot?'#e897ff':p.id===activeGameState.viewerId?'#76d7ff':'#ffd166';ctx.fillRect(x+p.x*sx-2,y+artilleryPlayerYClient(d,p)*sy-2,5,5);}ctx.strokeStyle='#fff';ctx.globalAlpha=.75;ctx.strokeRect(x+viewX*sx,y+viewY*sy,viewWidth*sx,viewHeight*sy);ctx.restore();ctx.restore();}
-function renderArtilleryCanvas(d){
-  cancelAnimationFrame(artilleryAnimationFrame);const canvas=document.getElementById('artilleryCanvas');if(!canvas)return;const ctx=canvas.getContext('2d'),world=artilleryWorld(d),shot=d.lastShot,move=d.lastMove,now0=performance.now();if(shot?.id&&shot.id!==artilleryVisual.shotId){artilleryVisual.shotId=shot.id;artilleryVisual.shotStartedAt=now0;artilleryVisual.cameraManual=false;lastGameFxKey=shot.id;}if(move?.id&&move.id!==artilleryVisual.moveId){artilleryVisual.moveId=move.id;artilleryVisual.moveStartedAt=now0;}
-  const draw=(now=performance.now())=>{const flightMs=artilleryShotFlightMs(shot),shotAge=shot?.id===artilleryVisual.shotId?now-artilleryVisual.shotStartedAt:99999,explosionAge=shotAge-flightMs,animatingShot=shot&&shotAge<flightMs+1050,animatingMove=move?.id===artilleryVisual.moveId&&now-artilleryVisual.moveStartedAt<(move?.teleport?240:420),count=shot?.trajectory?.length?Math.max(1,Math.min(shot.trajectory.length,Math.floor((Math.max(0,shotAge)/Math.max(1,flightMs))*shot.trajectory.length))):0,projectile=shot?.trajectory?.[Math.max(0,count-1)],cur=d.players?.find(p=>p.id===d.currentPlayerId),focusX=animatingShot&&projectile&&shotAge<flightMs+620?projectile.x:cur?.x||world.width/2,focusY=animatingShot&&projectile&&shotAge<flightMs+620?projectile.y:artilleryPlayerYClient(d,cur||{x:focusX}),viewport=artilleryViewport(d,focusX,focusY),targetX=viewport.x,targetY=viewport.y,forceFollow=Boolean(animatingShot&&projectile&&shotAge<flightMs+620);
-    if(!artilleryVisual.cameraReady){artilleryVisual.cameraX=targetX;artilleryVisual.cameraY=targetY;artilleryVisual.cameraReady=true;}else if(!artilleryVisual.cameraManual||forceFollow){artilleryVisual.cameraX+=(targetX-artilleryVisual.cameraX)*(animatingShot?.16:.11);artilleryVisual.cameraY+=(targetY-artilleryVisual.cameraY)*(animatingShot?.18:.12);}artilleryClampCamera(d);const viewX=artilleryVisual.cameraX,viewY=artilleryVisual.cameraY,shake=explosionAge>0&&explosionAge<460?(1-explosionAge/460)*10:0,pal=artilleryPalette(d.biome);
-    ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);ctx.save();ctx.scale(canvas.width/viewport.width,canvas.height/viewport.height);ctx.translate(-viewX+shake*Math.sin(now*.09),-viewY+shake*.55*Math.cos(now*.073));
-    const sky=ctx.createLinearGradient(0,0,0,world.height);sky.addColorStop(0,pal.sky1);sky.addColorStop(.58,pal.sky2);sky.addColorStop(1,pal.sky3);ctx.fillStyle=sky;ctx.fillRect(viewX-30,viewY-30,viewport.width+60,viewport.height+60);
-    // distant mountains make the vertical camera readable instead of looking like empty space.
-    for(let layer=0;layer<3;layer+=1){ctx.fillStyle=pal.ridge[layer];ctx.beginPath();ctx.moveTo(viewX-50,world.height);for(let x=Math.max(0,viewX-60);x<=Math.min(world.width,viewX+viewport.width+60);x+=18){const base=world.height*.58+layer*70,amp=72-layer*12;ctx.lineTo(x,base+Math.sin(x/(170+layer*70)+(d.seed||1)*.00001+layer)*amp+Math.sin(x/63+layer)*18);}ctx.lineTo(viewX+viewport.width+60,world.height);ctx.closePath();ctx.fill();}
-    const ground=ctx.createLinearGradient(0,580,0,world.height);ground.addColorStop(0,pal.ground1);ground.addColorStop(.28,pal.ground2);ground.addColorStop(1,pal.ground3);ctx.fillStyle=ground;ctx.beginPath();ctx.moveTo(0,world.height);for(let x=0;x<=world.width;x+=5)ctx.lineTo(x,terrainYClient(d,x));ctx.lineTo(world.width,world.height);ctx.closePath();ctx.fill();ctx.strokeStyle=pal.edge;ctx.lineWidth=3;ctx.beginPath();for(let x=0;x<=world.width;x+=5){const y=terrainYClient(d,x);x?ctx.lineTo(x,y):ctx.moveTo(x,y);}ctx.stroke();
-    // Real independent floors. Holes are split out, so explosions can drop players to a lower tier.
-    for(const pf of d.platforms||[]){for(const [a,b] of artilleryPlatformSegments(pf)){const th=pf.thickness||30,grad=ctx.createLinearGradient(0,pf.y,0,pf.y+th);grad.addColorStop(0,pal.ground1);grad.addColorStop(1,pal.ground3);ctx.fillStyle=grad;ctx.strokeStyle=pal.edge;ctx.lineWidth=2;ctx.beginPath();ctx.roundRect(a,pf.y,b-a,th,8);ctx.fill();ctx.stroke();ctx.globalAlpha=.18;ctx.fillStyle='#fff';for(let xx=a+18;xx<b-8;xx+=36)ctx.fillRect(xx,pf.y+7,18,2);ctx.globalAlpha=1;}}
-    const crateStyle={health:['#2f7458','+'],ammo:['#745c27','✦'],shield:['#245f82','◆'],mobility:['#6e4d92','⚡'],fury:['#8d3d28','🔥']};for(const c of d.crates||[]){const cy=(Number.isFinite(Number(c.y))?Number(c.y):artilleryTopSurfaceClient(d,c.x))-14,[color,icon]=crateStyle[c.type]||crateStyle.ammo;ctx.fillStyle=color;ctx.fillRect(c.x-12,cy-13,24,22);ctx.strokeStyle='rgba(255,255,255,.58)';ctx.strokeRect(c.x-12,cy-13,24,22);ctx.fillStyle='#fff';ctx.font='800 13px system-ui';ctx.textAlign='center';ctx.fillText(icon,c.x,cy+3);}for(const m of d.mines||[]){const my=(Number.isFinite(Number(m.y))?Number(m.y):artilleryTopSurfaceClient(d,m.x))-5;ctx.fillStyle='#d74e59';ctx.beginPath();ctx.moveTo(m.x,my-9);ctx.lineTo(m.x-9,my+5);ctx.lineTo(m.x+9,my+5);ctx.closePath();ctx.fill();}
-    const mineTurn=artilleryMine(d);for(const p of d.players||[]){const pos=artilleryDisplayedPlayer(d,p,now);drawArtilleryPlayer(ctx,d,p,pos,mineTurn,now);}
-    const sharedAim=d.currentAim,sharedShooter=sharedAim?(d.players||[]).find(p=>p.id===sharedAim.playerId):null,enemyPrediction=sharedShooter&&sharedShooter.id!==activeGameState.viewerId?artilleryPredictSharedAim(d,sharedAim,sharedShooter):null;if(enemyPrediction){ctx.save();const ec='#ff9f70';ctx.strokeStyle=ec;ctx.globalAlpha=.72;ctx.lineWidth=2.3;ctx.setLineDash([10,7]);ctx.beginPath();(enemyPrediction.points||[]).forEach((pt,i)=>i?ctx.lineTo(pt.x,pt.y):ctx.moveTo(pt.x,pt.y));ctx.stroke();ctx.setLineDash([]);drawArtilleryReticle(ctx,enemyPrediction.impact.x,enemyPrediction.impact.y,ec,16);ctx.font='800 11px system-ui';ctx.textAlign='center';ctx.fillStyle=ec;ctx.fillText(`${sharedShooter.name} ЦЕЛИТСЯ`,enemyPrediction.impact.x,enemyPrediction.impact.y-23);ctx.restore();}const prediction=mineTurn?artilleryPredict(d):null;if(prediction){ctx.save();ctx.strokeStyle='rgba(220,245,255,.56)';ctx.lineWidth=2;ctx.setLineDash([7,8]);ctx.beginPath();(prediction.points||[]).forEach((pt,i)=>i?ctx.lineTo(pt.x,pt.y):ctx.moveTo(pt.x,pt.y));ctx.stroke();ctx.setLineDash([]);drawArtilleryReticle(ctx,prediction.impact.x,prediction.impact.y,artilleryWeaponSpec(d).color||'#dff6ff',14);ctx.restore();}
-    if(shot?.trajectory?.length&&shotAge<flightMs){ctx.strokeStyle='rgba(255,255,255,.32)';ctx.lineWidth=2;ctx.beginPath();for(let i=0;i<count;i++){const pt=shot.trajectory[i];i?ctx.lineTo(pt.x,pt.y):ctx.moveTo(pt.x,pt.y);}ctx.stroke();if(projectile){ctx.fillStyle='#fff3b0';ctx.beginPath();ctx.arc(projectile.x,projectile.y,5,0,Math.PI*2);ctx.fill();}}
-    if(shot&&explosionAge>=0&&explosionAge<1000){for(const ex of shot.explosions||[]){const age=explosionAge-(ex.delay||0);if(age<0||age>820)continue;const q=age/820,r=8+ex.radius*(.3+Math.min(1,q*2));ctx.save();ctx.globalAlpha=Math.max(0,1-q);const g=ctx.createRadialGradient(ex.x,ex.y,1,ex.x,ex.y,r);g.addColorStop(0,'rgba(255,255,235,.98)');g.addColorStop(.28,'rgba(255,181,64,.9)');g.addColorStop(.64,'rgba(255,78,48,.55)');g.addColorStop(1,'rgba(30,20,16,0)');ctx.fillStyle=g;ctx.beginPath();ctx.arc(ex.x,ex.y,r,0,Math.PI*2);ctx.fill();ctx.restore();}}
-    ctx.restore();drawArtilleryMinimap(ctx,canvas,d,viewX,viewY,viewport.width,viewport.height);if(animatingShot||animatingMove)artilleryAnimationFrame=requestAnimationFrame(draw);};draw();
-}
-
-let artilleryAimBroadcastTimer=null;
-function broadcastArtilleryAim() {
-  const d=activeGameState?.type==='artillery'?activeGameState.data:null; if(!d||!artilleryMine(d)||!socket?.connected)return;
-  clearTimeout(artilleryAimBroadcastTimer);
-  artilleryAimBroadcastTimer=setTimeout(()=>socket.emit('game-action',{type:'aim',weapon:artilleryAim.weapon,angle:artilleryAim.angle,power:artilleryAim.power,targetX:Math.round(artilleryAim.targetX)}),45);
-}
-function updateArtilleryControlOutputs(){const a=document.getElementById('artilleryAngle'),p=document.getElementById('artilleryPower');if(a){a.value=String(artilleryAim.angle);a.nextElementSibling.textContent=`${artilleryAim.angle}°`;}if(p){p.value=String(artilleryAim.power);p.nextElementSibling.textContent=artilleryWeaponSpec(activeGameState?.data).mode==='hitscan'?'MAX':`${artilleryAim.power}%`;}}
-function handleGameStageInput(event){if(event.target.id==='artilleryAngle'){artilleryAim.angle=Math.max(5,Math.min(175,Number(event.target.value)));event.target.nextElementSibling.textContent=`${artilleryAim.angle}°`;broadcastArtilleryAim();renderArtilleryCanvas(activeGameState.data);}if(event.target.id==='artilleryPower'){artilleryAim.power=Math.max(20,Math.min(100,Number(event.target.value)));event.target.nextElementSibling.textContent=`${artilleryAim.power}%`;broadcastArtilleryAim();renderArtilleryCanvas(activeGameState.data);}}
-function artilleryPointerWorld(event,canvas,d){const r=canvas.getBoundingClientRect(),world=artilleryWorld(d),view=artilleryViewport(d),cx=Number(artilleryVisual.cameraX),cy=Number(artilleryVisual.cameraY),viewX=Math.max(0,Math.min(world.width-view.width,Number.isFinite(cx)?cx:view.x)),viewY=Math.max(0,Math.min(world.height-view.height,Number.isFinite(cy)?cy:view.y));return{x:viewX+(event.clientX-r.left)/Math.max(1,r.width)*view.width,y:viewY+(event.clientY-r.top)/Math.max(1,r.height)*view.height};}
-function handleGameStagePointerDown(event){const canvas=event.target.closest?.('#artilleryCanvas'),d=activeGameState?.type==='artillery'?activeGameState.data:null;if(!canvas||!d)return;if(event.button===2){event.preventDefault();artilleryVisual.cameraDragging=true;artilleryVisual.cameraPointerId=event.pointerId;artilleryVisual.cameraDragX=event.clientX;artilleryVisual.cameraDragY=event.clientY;artilleryVisual.cameraManual=true;artilleryVisual.cameraReady=true;canvas.classList.add('camera-dragging');try{canvas.setPointerCapture(event.pointerId);}catch{}return;}if(event.button===0){const r=canvas.getBoundingClientRect(),px=(event.clientX-r.left)/Math.max(1,r.width)*canvas.width,py=(event.clientY-r.top)/Math.max(1,r.height)*canvas.height;if(px>=16&&px<=296&&py>=canvas.height-98&&py<=canvas.height-16){event.preventDefault();const world=artilleryWorld(d),wx=(px-16)/280*world.width,wy=(py-(canvas.height-98))/82*world.height,view=artilleryViewport(d);artillerySetManualCamera(d,wx-view.width/2,wy-view.height/2);}}}
-function handleGameStagePointerUp(event){if(!artilleryVisual.cameraDragging)return;const canvas=document.getElementById('artilleryCanvas');if(event.pointerId!==artilleryVisual.cameraPointerId&&event.type!=='pointercancel')return;artilleryVisual.cameraDragging=false;artilleryVisual.cameraPointerId=null;canvas?.classList.remove('camera-dragging');try{canvas?.releasePointerCapture(event.pointerId);}catch{}}
-function handleGameStageContextMenu(event){if(event.target.closest?.('#artilleryCanvas'))event.preventDefault();}
-function handleGameStagePointerMove(event){const canvas=event.target.closest?.('#artilleryCanvas'),d=activeGameState?.type==='artillery'?activeGameState.data:null;if(!canvas||!d)return;if(artilleryVisual.cameraDragging&&event.pointerId===artilleryVisual.cameraPointerId){event.preventDefault();const r=canvas.getBoundingClientRect(),view=artilleryViewport(d),dx=(event.clientX-artilleryVisual.cameraDragX)/Math.max(1,r.width)*view.width,dy=(event.clientY-artilleryVisual.cameraDragY)/Math.max(1,r.height)*view.height;artilleryVisual.cameraDragX=event.clientX;artilleryVisual.cameraDragY=event.clientY;artilleryPanCamera(d,-dx,-dy);return;}if(!artilleryMine(d))return;const point=artilleryPointerWorld(event,canvas,d),self=artillerySelf(d),spec=artilleryWeaponSpec(d);if(!self)return;if(artilleryTargetMode(spec))artilleryAim.targetX=Math.max(38,Math.min(artilleryWorld(d).width-38,point.x));else{const sx=self.x,sy=artilleryPlayerYClient(d,self)-22,dx=point.x-sx,dy=point.y-sy;let angle=Math.atan2(-dy,dx)*180/Math.PI;if(angle<0)angle=dx>=0?5:175;artilleryAim.angle=Math.round(Math.max(5,Math.min(175,angle)));updateArtilleryControlOutputs();}broadcastArtilleryAim();renderArtilleryCanvas(d);}
-function handleGameStageWheel(event){const canvas=event.target.closest?.('#artilleryCanvas'),d=activeGameState?.type==='artillery'?activeGameState.data:null;if(!canvas||!d)return;event.preventDefault();const spec=artilleryWeaponSpec(d);if(event.shiftKey&&artilleryMine(d)&&!artilleryTargetMode(spec)&&spec.mode!=='hitscan'){artilleryAim.power=Math.max(20,Math.min(100,artilleryAim.power+(event.deltaY<0?2:-2)));updateArtilleryControlOutputs();renderArtilleryCanvas(d);return;}artilleryZoomCamera(event,canvas,d,event.deltaY<0?1:-1);}
-function artilleryCycleWeapon(direction){const d=activeGameState?.data;if(activeGameState?.type!=='artillery'||!artilleryMine(d))return;const list=(d.weaponCatalog||[]).filter(w=>artilleryWeaponAvailable(d,w));if(!list.length)return;let idx=list.findIndex(w=>w.id===artilleryAim.weapon);idx=(idx+(direction<0?-1:1)+list.length)%list.length;artilleryAim.weapon=list[idx].id;broadcastArtilleryAim();renderArtilleryGame(d);}
-function sendArtilleryFire(){const d=activeGameState?.data;if(activeGameState?.type!=='artillery'||!artilleryMine(d))return;const spec=artilleryWeaponSpec(d);sendGameAction({type:'fire',weapon:spec.id,angle:artilleryAim.angle,power:artilleryAim.power,targetX:Math.round(artilleryAim.targetX)});}
-function handleArtilleryKeyDown(event){const d=activeGameState?.type==='artillery'?activeGameState.data:null;if(!d||!els.gameModal?.classList.contains('visible')||event.target?.closest?.('input,textarea,select,option,button,label,[contenteditable="true"],[role="button"],[role="combobox"]')||document.querySelector('.modal-backdrop.visible:not(#gameModal)'))return;const key=String(event.key||'').toLowerCase();let handled=true;const cameraKey=event.ctrlKey||event.metaKey;if(key==='f'&&!event.repeat){artilleryFocusCamera(d);}else if(cameraKey&&['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright'].includes(key)){const step=90/Math.max(.55,Number(artilleryVisual.cameraZoom)||1),dx=(key==='d'||key==='arrowright'?step:key==='a'||key==='arrowleft'?-step:0),dy=(key==='s'||key==='arrowdown'?step:key==='w'||key==='arrowup'?-step:0);artilleryPanCamera(d,dx,dy);}else if((key==='+'||key==='=')&&!event.repeat){artilleryVisual.cameraZoom=Math.min(1.8,(artilleryVisual.cameraZoom||1)*1.12);artilleryVisual.cameraManual=true;renderArtilleryCanvas(d);}else if((key==='-'||key==='_')&&!event.repeat){artilleryVisual.cameraZoom=Math.max(.55,(artilleryVisual.cameraZoom||1)/1.12);artilleryVisual.cameraManual=true;renderArtilleryCanvas(d);}else if(!artilleryMine(d)){handled=false;}else{const now=performance.now();if(key==='a'||key==='d'){if(now-artilleryKeyAt<90)return;artilleryKeyAt=now;sendGameAction({type:event.shiftKey?'jump':'move',direction:key==='a'?-1:1});}else if(key==='arrowleft'){artilleryAim.angle=Math.max(5,artilleryAim.angle-2);updateArtilleryControlOutputs();renderArtilleryCanvas(d);}else if(key==='arrowright'){artilleryAim.angle=Math.min(175,artilleryAim.angle+2);updateArtilleryControlOutputs();renderArtilleryCanvas(d);}else if(key==='arrowup'){artilleryAim.power=Math.min(100,artilleryAim.power+2);updateArtilleryControlOutputs();renderArtilleryCanvas(d);}else if(key==='arrowdown'){artilleryAim.power=Math.max(20,artilleryAim.power-2);updateArtilleryControlOutputs();renderArtilleryCanvas(d);}else if(key==='q')artilleryCycleWeapon(-1);else if(key==='e')artilleryCycleWeapon(1);else if(key===' '&&!event.repeat)sendArtilleryFire();else handled=false;}if(handled){event.preventDefault();event.stopPropagation();}}
-function handleGameStageClick(event){if(activeGameState?.type!=='artillery')return;const weapon=event.target.closest('[data-artillery-weapon]');if(weapon){const d=activeGameState.data;if(artilleryMine(d)&&artilleryWeaponAvailable(d,artilleryWeaponSpec(d,weapon.dataset.artilleryWeapon))){artilleryAim.weapon=weapon.dataset.artilleryWeapon;broadcastArtilleryAim();renderArtilleryGame(d);}return;}const button=event.target.closest('[data-game-action]');if(!button)return;const type=button.dataset.gameAction;if(type==='move-left')sendGameAction({type:'move',direction:-1});else if(type==='move-right')sendGameAction({type:'move',direction:1});else if(type==='jump-left')sendGameAction({type:'jump',direction:-1});else if(type==='jump-right')sendGameAction({type:'jump',direction:1});else if(type==='fire')sendArtilleryFire();else if(type==='skip')sendGameAction({type:'skip'});}
-function playGameFx(kind){
-  try{const Ctx=window.AudioContext||window.webkitAudioContext,ctx=playGameFx.ctx||(playGameFx.ctx=new Ctx()),volume=Math.max(.01,.16*masterOutputPercent/100);const start=()=>{const t=ctx.currentTime;
-    if(kind==='explosion'){const len=Math.floor(ctx.sampleRate*.62),buffer=ctx.createBuffer(1,len,ctx.sampleRate),data=buffer.getChannelData(0);for(let i=0;i<len;i++)data[i]=(Math.random()*2-1)*Math.pow(1-i/len,2);const noise=ctx.createBufferSource();noise.buffer=buffer;const filter=ctx.createBiquadFilter();filter.type='lowpass';filter.frequency.setValueAtTime(1400,t);filter.frequency.exponentialRampToValueAtTime(120,t+.58);const g=ctx.createGain();g.gain.setValueAtTime(volume,t);g.gain.exponentialRampToValueAtTime(.0001,t+.62);noise.connect(filter);filter.connect(g);g.connect(ctx.destination);noise.start(t);const o=ctx.createOscillator(),og=ctx.createGain();o.type='sine';o.frequency.setValueAtTime(92,t);o.frequency.exponentialRampToValueAtTime(31,t+.42);og.gain.setValueAtTime(volume*.7,t);og.gain.exponentialRampToValueAtTime(.0001,t+.48);o.connect(og);og.connect(ctx.destination);o.start(t);o.stop(t+.5);return;}
-    const osc=ctx.createOscillator(),gain=ctx.createGain();gain.gain.setValueAtTime(.0001,t);gain.gain.exponentialRampToValueAtTime(volume*(kind==='artillery-launch'?.55:.28),t+.008);const dur=kind==='artillery-launch'?.22:kind==='pickup'?.18:.09;gain.gain.exponentialRampToValueAtTime(.0001,t+dur);osc.type=kind==='artillery-launch'?'sawtooth':kind==='pickup'?'sine':'triangle';const f=kind==='artillery-launch'?210:kind==='pickup'?740:kind==='move'?145:760;osc.frequency.setValueAtTime(f,t);osc.frequency.exponentialRampToValueAtTime(kind==='artillery-launch'?72:kind==='pickup'?1120:kind==='move'?92:520,t+dur);osc.connect(gain);gain.connect(ctx.destination);osc.start(t);osc.stop(t+dur+.02);};if(ctx.state==='suspended')ctx.resume().then(start).catch(()=>{});else start();}catch{}
 }
 
 function playPresenceSound(joined) {

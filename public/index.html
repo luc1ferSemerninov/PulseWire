@@ -3,11 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0b1020" />
+  <meta name="theme-color" content="#0e0f12" />
   <title>PulseWire</title>
-  <link rel="stylesheet" href="/styles.css" />
-  <link rel="stylesheet" href="/design-3.1.css" />
-  <link rel="stylesheet" href="/design-b.css" />
+  <link rel="stylesheet" href="/pulse.css" />
 </head>
 <body>
   <div id="bootSplash" class="boot-splash" role="status" aria-live="polite">
@@ -33,13 +31,24 @@
       </div>
 
       <div class="section-title">
-        <span>Голосовые комнаты</span>
+        <span>Комнаты</span>
         <span class="section-actions">
           <button id="refreshRoomsButton" class="ghost-icon" title="Обновить список" aria-label="Обновить список"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
           <button id="createRoomButton" class="ghost-icon" title="Создать комнату" aria-label="Создать комнату"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
         </span>
       </div>
       <div id="roomList" class="room-list"></div>
+
+      <div id="voiceDock" class="voice-dock" data-level="wait" hidden>
+        <div class="voice-dock-head">
+          <span id="voiceDockSignal" class="voice-dock-signal" aria-hidden="true"><i></i><i></i><i></i></span>
+          <div class="voice-dock-copy"><strong id="voiceDockState">Голос подключён</strong><span id="voiceDockRoom">—</span></div>
+        </div>
+        <div class="voice-dock-actions">
+          <button id="screenButton" class="dock-button screen-action" disabled title="Показать экран"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span class="btn-label">Экран</span></button>
+          <button id="leaveButton" class="dock-button leave-action" disabled title="Выйти из комнаты" aria-label="Выйти из комнаты"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 15.5c0-1 .4-1.9 1.2-2.5C5.6 11 8.7 10 12 10s6.4 1 8.8 3c.8.6 1.2 1.5 1.2 2.5V17a1 1 0 0 1-1.2 1l-3.6-.7a1 1 0 0 1-.8-1v-1.8a12 12 0 0 0-8.8 0v1.8a1 1 0 0 1-.8 1L3.2 18A1 1 0 0 1 2 17z"/></svg><span class="btn-label">Выйти</span></button>
+        </div>
+      </div>
 
       <div class="user-panel">
         <button id="profileButton" class="self-card profile-button" type="button" title="Изменить профиль">
@@ -73,8 +82,6 @@
           <button id="takeOwnerButton" class="secondary owner-takeover-button" type="button" hidden>Забрать OWNER</button>
           <button id="roomManageButton" class="icon-button" title="Управление комнатой" aria-label="Управление комнатой" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/></svg></button>
           <button id="networkButton" class="icon-button" title="Сменить сервер" aria-label="Сменить сервер"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg></button>
-          <button id="screenButton" class="control-button screen-action" disabled title="Показать экран"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 22h8M12 18v4"/></svg><span class="btn-label">Показать экран</span></button>
-          <button id="leaveButton" class="control-button leave-action" disabled title="Выйти из комнаты"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3"/><path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5"/></svg><span class="btn-label">Выйти</span></button>
         </div>
       </header>
 
@@ -83,8 +90,8 @@
           <div class="empty-orbit">
             <div class="empty-logo">PW</div>
           </div>
-          <h2>Выбери комнату слева</h2>
-          <p>Нажми на комнату, чтобы войти в голос. Или создай свою — с паролем или открытую.</p>
+          <h2>Тут пока тихо</h2>
+          <p>Выбери комнату слева, чтобы зайти в голос, или создай свою — открытую или с паролем.</p>
           <button id="emptyCreateButton" class="primary">Создать комнату</button>
         </div>
 
@@ -97,7 +104,6 @@
       <div class="side-tabs">
         <button id="membersTabButton" class="side-tab active"><span class="side-tab-label">Участники</span><span id="memberCount" class="side-tab-count">0/8</span></button>
         <button id="chatTabButton" class="side-tab"><span class="side-tab-label">Чат</span><span id="chatUnreadBadge" class="unread-badge" hidden></span></button>
-        <button id="gamesTabButton" class="side-tab"><span class="side-tab-label">Игры</span><span id="gameLiveBadge" class="game-live-badge" hidden>LIVE</span></button>
       </div>
       <div id="membersPane" class="side-pane active">
         <div id="memberList" class="member-list"></div>
@@ -114,9 +120,6 @@
           <textarea id="chatInput" maxlength="1200" rows="2" placeholder="Сообщение в комнату" disabled></textarea>
           <button id="chatSendButton" class="primary" disabled title="Отправить" aria-label="Отправить"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg></button>
         </div>
-      </div>
-      <div id="gamesPane" class="side-pane games-pane">
-        <div id="gamesPaneContent" class="games-pane-content"></div>
       </div>
     </aside>
   </div>
@@ -144,9 +147,11 @@
 
   <div id="profileModal" class="modal-backdrop">
     <div class="modal-card profile-modal-card">
-      <div class="modal-head">
-        <div><span class="eyebrow">ПРОФИЛЬ</span><h2>Как тебя показывать?</h2></div>
-        <button class="ghost-icon close-modal" data-close="profileModal">×</button>
+      <div class="profile-hero">
+        <div class="profile-hero-banner"></div>
+        <button class="ghost-icon close-modal profile-close" data-close="profileModal" aria-label="Закрыть">×</button>
+        <div id="profileHeroAvatar" class="avatar profile-hero-avatar">?</div>
+        <div class="profile-hero-copy"><strong id="profileHeroName">Гость</strong><span>Так тебя видят в комнатах</span></div>
       </div>
       <label class="field-label" for="displayNameInput">Имя</label>
       <input id="displayNameInput" maxlength="28" placeholder="Например, Дима" autocomplete="nickname" />
@@ -221,7 +226,7 @@
 
   <div id="roomPasswordModal" class="modal-backdrop">
     <div class="modal-card compact-modal password-modal">
-      <div class="modal-icon">🔒</div>
+      <div class="modal-icon"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div>
       <h2 id="roomPasswordTitle">Закрытая комната</h2>
       <p>Введи пароль для входа.</p>
       <input id="roomJoinPasswordInput" type="password" maxlength="72" placeholder="Пароль комнаты" autocomplete="current-password" />
@@ -259,20 +264,20 @@
   <div id="settingsModal" class="modal-backdrop settings-backdrop">
     <div class="modal-card settings-hub-modal">
       <aside class="settings-hub-nav">
-        <div class="settings-hub-brand"><span class="eyebrow">НАСТРОЙКИ</span><strong>PulseWire</strong></div>
-        <button type="button" class="settings-nav-item active" data-settings-tab="appearance">Оформление</button>
-        <button type="button" class="settings-nav-item" data-settings-tab="voice">Голос и звук</button>
-        <button type="button" class="settings-nav-item" data-settings-tab="chat">Чат</button>
-        <button type="button" class="settings-nav-item" data-settings-tab="stream">Трансляция</button>
-        <button type="button" class="settings-nav-item" data-settings-tab="hotkeys">Хоткеи</button>
-        <button type="button" class="settings-nav-item" data-settings-tab="updates">Обновления</button>
+        <div class="settings-hub-brand"><strong>Настройки</strong><span>PulseWire</span></div>
+        <button type="button" class="settings-nav-item active" data-settings-tab="appearance"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1 0 1.5-.8 1.5-1.6 0-1-.8-1.4-.8-2.4 0-1 .8-1.7 1.8-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/></svg><span>Оформление</span></button>
+        <button type="button" class="settings-nav-item" data-settings-tab="voice"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4"/></svg><span>Голос и звук</span></button>
+        <button type="button" class="settings-nav-item" data-settings-tab="chat"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg><span>Чат</span></button>
+        <button type="button" class="settings-nav-item" data-settings-tab="stream"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>Трансляция</span></button>
+        <button type="button" class="settings-nav-item" data-settings-tab="hotkeys"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span>Хоткеи</span></button>
+        <button type="button" class="settings-nav-item" data-settings-tab="updates"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg><span>Обновления</span></button>
         <div class="settings-nav-spacer"></div>
-        <button type="button" class="settings-nav-item subtle" id="settingsProfileButton">Профиль</button>
+        <button type="button" class="settings-nav-item subtle" id="settingsProfileButton"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Профиль</span></button>
       </aside>
 
       <section class="settings-hub-content">
         <div class="settings-hub-topbar">
-          <div><span class="eyebrow">PULSEWIRE</span><h2 id="settingsPageTitle">Оформление</h2></div>
+          <div><h2 id="settingsPageTitle">Оформление</h2></div>
           <button class="ghost-icon close-modal" data-close="settingsModal">×</button>
         </div>
         <div class="settings-hub-scroll">
@@ -306,7 +311,7 @@
           </div>
 
           <div class="settings-pane" data-settings-pane="voice">
-            <div class="settings-page-intro"><h3>Голос и звук</h3><p>Микрофон, вывод и локальная обработка речи. Без специальных режимов для сторонних виртуальных устройств.</p></div>
+            <div class="settings-page-intro"><h3>Голос и звук</h3><p>Микрофон, устройство вывода и обработка речи.</p></div>
             <div class="settings-card">
               <label class="field-label" for="micSelect">Микрофон</label>
               <select id="micSelect"></select>
@@ -317,7 +322,7 @@
             <div class="settings-card">
               <div class="meter-block"><div class="meter-head"><span>Уровень микрофона</span><span id="micLevelText">0%</span></div><div class="meter"><div id="micLevelBar" class="meter-fill"></div></div></div>
               <div class="mic-test-row"><div><strong>Проверка микрофона</strong><span id="micTestState">Слушаешь именно тот поток, который уходит в звонок.</span></div><button id="micTestButton" class="secondary">Прослушать свой микрофон</button></div>
-              <div class="range-setting"><div class="range-setting-head"><div><strong>Усиление микрофона</strong><span>0% = выкл. · 50% = обычный уровень · 100% = усиление ×2</span></div><output id="micGainValue">50% · ×1.00</output></div><input id="micGainSlider" type="range" min="0" max="100" step="2" value="50" /></div>
+              <div class="range-setting"><div class="range-setting-head"><div><strong>Усиление микрофона</strong><span>0% — выключен · 100% — как есть · 200% — вдвое громче</span></div><output id="micGainValue">100% · ×1.00</output></div><input id="micGainSlider" type="range" min="0" max="200" step="5" value="100" /></div>
               <div class="range-setting"><div class="range-setting-head"><div><strong>Общая громкость</strong><span>Мастер-громкость собеседников и стримов</span></div><output id="masterOutputValue">100%</output></div><input id="masterOutputSlider" type="range" min="0" max="100" step="5" value="100" /></div>
               <label class="toggle-row control-sounds-toggle"><div><strong>Звуки управления</strong><span>Короткие сигналы при включении и выключении микрофона и звука.</span></div><input id="controlSoundsToggle" type="checkbox" checked /></label>
             </div>
@@ -331,16 +336,16 @@
           </div>
 
           <div class="settings-pane" data-settings-pane="chat">
-            <div class="settings-page-intro"><h3>Чат</h3><p>Наконец можно сделать текст размером для людей, а не для лабораторных мышей.</p></div>
+            <div class="settings-page-intro"><h3>Чат</h3><p>Размер текста в чате комнаты.</p></div>
             <div class="settings-card">
               <div class="range-setting-head"><div><strong>Масштаб чата</strong><span>Сообщения, имена, время и поле ввода</span></div><output id="chatScaleValue">125%</output></div>
               <input id="chatScaleSlider" type="range" min="80" max="180" step="5" value="125" />
-              <div class="chat-scale-preview"><strong>Пример сообщения</strong><p>Так будет выглядеть обычный текст в чате. Да, теперь его можно читать без микроскопа.</p></div>
+              <div class="chat-scale-preview"><strong>Пример сообщения</strong><p>Так будет выглядеть обычный текст в чате.</p></div>
             </div>
           </div>
 
           <div class="settings-pane" data-settings-pane="stream">
-            <div class="settings-page-intro"><h3>Трансляция</h3><p>Параметры трансляции через Chromium/WebRTC и локальный предпросмотр.</p></div>
+            <div class="settings-page-intro"><h3>Трансляция</h3><p>Качество, сжатие и звук демонстрации экрана.</p></div>
             <div class="settings-card"><div><strong>Быстрый выбор</strong><span>Для 2K 60 нужен канал ~20 Мбит/с у стримера и у каждого зрителя, и аппаратный кодер видеокарты. Что ограничивает — видно в «Качество» во время трансляции.</span></div><div class="stream-presets"><button type="button" class="secondary" data-stream-preset="1080p60">1080p · 60 · 12 Мбит/с</button><button type="button" class="secondary" data-stream-preset="1440p60">2K · 60 · 20 Мбит/с</button></div></div>
             <div class="settings-card settings-grid-2">
               <div><label class="field-label" for="settingsScreenResolutionSelect">Разрешение</label><select id="settingsScreenResolutionSelect"><option value="source">Как у источника</option><option value="720p">1280×720</option><option value="1080p" selected>1920×1080</option><option value="1440p">2560×1440</option><option value="2160p">3840×2160</option></select></div>
@@ -349,8 +354,11 @@
               <div class="settings-grid-span"><label class="field-label" for="settingsScreenPrioritySelect">Если канала не хватает</label><select id="settingsScreenPrioritySelect"><option value="fps">Плавность — держать FPS, разрешение может немного проседать</option><option value="resolution">Чёткость — держать разрешение, FPS может проседать</option></select></div>
               <div class="settings-grid-span"><div class="range-setting-head"><div><strong>Битрейт</strong><span>Можно поменять и во время активной трансляции через ⚙ Качество.</span></div><output id="settingsScreenBitrateValue">8 Мбит/с</output></div><input id="settingsScreenBitrateSlider" type="range" min="2" max="40" step="1" value="12" /></div>
             </div>
-            <div class="settings-card stream-engine-card"><div><strong>Звук трансляции</strong><span>Источник выбирается в системном окне Windows. Звук подстраивается сам: весь экран — весь звук Windows, кроме PulseWire и голосов собеседников; окно — только звук этого приложения.</span></div>
-              <label class="toggle-row compact-toggle"><div><strong>Передавать звук</strong><span>Можно переключить и во время трансляции через «Качество».</span></div><input id="shareSystemAudioToggle" type="checkbox" checked /></label></div>
+            <div class="settings-card stream-engine-card"><div><strong>Звук трансляции</strong><span>Окно — идёт только звук этого окна. Весь экран — весь звук системы, кроме PulseWire, или только выбранное ниже приложение.</span></div>
+              <label class="toggle-row compact-toggle"><div><strong>Передавать звук</strong><span>Можно переключить и во время трансляции через «Качество».</span></div><input id="shareSystemAudioToggle" type="checkbox" checked /></label>
+              <div class="audio-app-row"><label class="field-label" for="screenAudioAppSelect">Звук при показе всего экрана</label>
+                <div class="audio-app-controls"><select id="screenAudioAppSelect"><option value="">Весь звук системы, кроме PulseWire</option></select><button id="refreshAudioAppsButton" type="button" class="secondary">Обновить</button></div>
+                <span id="screenAudioAppHint" class="stream-audio-hint">Выбери игру или программу, чтобы в трансляцию шёл только её звук. Если у тебя Voicemeeter, Sonar или виртуальный кабель — выбирай приложение, иначе собеседники услышат сами себя.</span></div></div>
             <div class="settings-card"><div class="range-setting-head"><div><strong>Буфер плавности (для просмотра)</strong><span>Сколько зритель держит видео в запасе. Больше — меньше рывков на неровной сети (Radmin), но картинка отстаёт от стримера на это время. 0 = минимальная задержка.</span></div><output id="streamBufferValue">150 мс</output></div><input id="streamBufferSlider" type="range" min="0" max="500" step="25" value="150" /></div>
             <div class="settings-card"><label class="toggle-row"><div><strong>Показывать свой стрим</strong><span>Если выключить, трансляция продолжится другим, но локальный предпросмотр исчезнет. Чужие трансляции никогда не открываются автоматически.</span></div><input id="ownStreamPreviewToggle" type="checkbox" checked /></label></div>
           </div>
@@ -361,17 +369,16 @@
               <div class="hotkey-row"><div><strong>Микрофон</strong><span>Включить / выключить микрофон</span></div><input class="hotkey-input" id="hotkeyMuteInput" data-hotkey-action="mute" readonly /></div>
               <div class="hotkey-row"><div><strong>Звук</strong><span>Включить / выключить весь входящий звук</span></div><input class="hotkey-input" id="hotkeyDeafenInput" data-hotkey-action="deafen" readonly /></div>
               <div class="hotkey-row"><div><strong>Демонстрация</strong><span>Запустить / остановить показ экрана</span></div><input class="hotkey-input" id="hotkeyScreenInput" data-hotkey-action="screen" readonly /></div>
-              <div class="hotkey-row"><div><strong>Игры</strong><span>Открыть вкладку игр или текущую партию</span></div><input class="hotkey-input" id="hotkeyGamesInput" data-hotkey-action="games" readonly /></div>
               <div id="hotkeyStatus" class="hotkey-status">Кликни по сочетанию и нажми новое. Backspace сбрасывает на значение по умолчанию.</div>
             </div>
             <div class="settings-sticky-actions"><button id="resetHotkeysButton" class="secondary">Сбросить хоткеи</button></div>
           </div>
 
           <div class="settings-pane" data-settings-pane="updates">
-            <div class="settings-page-intro"><h3>Обновления</h3><p>Клиент получает обновление прямо с подключённого PulseWire Host и сам перезапускается.</p></div>
+            <div class="settings-page-intro"><h3>Обновления</h3><p>Новые версии приходят с GitHub, клиент ставит их сам и перезапускается.</p></div>
             <div class="settings-card update-card">
               <div class="update-version-row"><span>Текущая версия</span><strong id="updateCurrentVersion">—</strong></div>
-              <div class="update-version-row"><span>Версия на хосте</span><strong id="updateLatestVersion">—</strong></div>
+              <div class="update-version-row"><span>Последняя версия</span><strong id="updateLatestVersion">—</strong></div>
               <div class="update-version-row"><span>Сервер</span><code id="updateServerLabel">не подключён</code></div>
               <p id="updateStatus" class="update-status">Обновления приходят с GitHub автоматически.</p>
               <div class="update-actions"><button id="checkUpdateButton" class="secondary">Проверить</button><button id="installUpdateButton" class="primary" disabled>Обновить и перезапустить</button></div>
@@ -473,16 +480,6 @@
       <p class="muted-copy">Пароль проверяет только PulseWire Host. В клиенте он не хранится.</p>
       <button id="confirmOwnerTakeoverButton" class="primary" type="button">Забрать OWNER</button>
     </section>
-  </div>
-
-  <div id="gameModal" class="modal-backdrop game-backdrop">
-    <div class="modal-card game-modal-card">
-      <div class="game-modal-head">
-        <div><span class="eyebrow">PULSEWIRE ARCADE</span><h2 id="gameModalTitle">Игра</h2><p id="gameModalSubtitle">Синхронизация через текущую голосовую комнату.</p></div>
-        <div class="game-modal-actions"><button id="gameRestartButton" class="secondary" hidden>Новая партия</button><button id="gameStopButton" class="secondary danger-outline" hidden>Закрыть игру</button><button class="ghost-icon close-modal" data-close="gameModal">×</button></div>
-      </div>
-      <div id="gameStage" class="game-stage"><div class="game-empty">Выбери игру во вкладке «Игры».</div></div>
-    </div>
   </div>
 
   <div id="memberContextMenu" class="member-context-menu" hidden></div>
