@@ -5220,6 +5220,8 @@ function applyOutputLevels() {
   els.masterOutputValue.textContent = `${masterOutputPercent}%`;
 }
 
+const SPEAKING_THRESHOLD_DB = -40;
+
 async function setupVoiceActivity() {
   clearInterval(vadTimer);
   vadTimer = null;
@@ -5228,26 +5230,26 @@ async function setupVoiceActivity() {
 
   try {
     if (micPipeline.context.state === 'suspended') await micPipeline.context.resume().catch(() => {});
-    const buffer = new Uint8Array(analyser.fftSize);
+    const buffer = new Float32Array(analyser.fftSize);
     let lastLoudAt = 0;
 
     vadTimer = setInterval(() => {
       const activeAnalyser = micPipeline?.analyserNode;
       if (!activeAnalyser || activeAnalyser !== analyser) return;
-      analyser.getByteTimeDomainData(buffer);
+      analyser.getFloatTimeDomainData(buffer);
       let sum = 0;
-      for (const sample of buffer) {
-        const normalized = (sample - 128) / 128;
-        sum += normalized * normalized;
-      }
+      for (const sample of buffer) sum += sample * sample;
       const rms = Math.sqrt(sum / buffer.length);
-      const percent = Math.min(100, Math.round(rms * 520));
+      // Level in dBFS; the meter shows -60..0 dB.
+      const db = rms > 0 ? 20 * Math.log10(rms) : -120;
+      const percent = Math.max(0, Math.min(100, Math.round((db + 60) / 60 * 100)));
       els.micLevelBar.style.width = `${percent}%`;
-      els.micLevelText.textContent = `${percent}%`;
+      els.micLevelText.textContent = db <= -60 ? 'тишина' : `${Math.round(db)} дБ`;
 
       const now = performance.now();
-      if (!muted && !serverMuted && rms > 0.035) lastLoudAt = now;
-      const shouldSpeak = !muted && !serverMuted && now - lastLoudAt < 320;
+      // "Speaking" from -40 dBFS (was ~-29 dB: people had to shout to light up).
+      if (!muted && !serverMuted && db > SPEAKING_THRESHOLD_DB) lastLoudAt = now;
+      const shouldSpeak = !muted && !serverMuted && now - lastLoudAt < 350;
       if (shouldSpeak !== speaking) setSpeaking(shouldSpeak);
     }, 90);
   } catch (error) {
