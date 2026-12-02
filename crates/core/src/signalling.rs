@@ -821,11 +821,15 @@ impl SignallingServer {
                 let target = s(payload.get("target"));
                 let kind = s(payload.get("type"));
                 let room = &hub.rooms[&rid];
-                if !["offer", "answer", "ice-candidate", "screen-stop", "screen-subscribe", "screen-unsubscribe"].contains(&kind.as_str()) {
+                if !["offer", "answer", "ice-candidate", "screen-stop", "screen-subscribe", "screen-unsubscribe", "media-join", "media-leave"].contains(&kind.as_str()) {
                     return;
                 }
                 let mut data = payload.get("data").cloned().unwrap_or(Value::Null);
                 if let Some(sfu) = &self.cfg.sfu {
+                    // Room voice / camera through the host (one connection per client).
+                    if target == SFU_PEER_ID && sfu.route_media(cid, &rid, &kind, &data) {
+                        return;
+                    }
                     if (target == SFU_PEER_ID || room.has_member(&target)) && sfu.route(cid, &target, &kind, &data) {
                         return;
                     }
@@ -981,7 +985,7 @@ async fn config_handler(State(srv): State<Arc<SignallingServer>>, headers: Heade
             "roomMediaModeSwitch": true, "defaultRoomMediaMode": srv.cfg.default_media_mode, "turnCredentialExpiresAt": null, "maxRoomSize": srv.room_limit,
             "signalPort": srv.cfg.port, "updatesAvailable": updates, "updateVersion": srv.update_version(), "updateManifest": "/update/manifest.json",
             "defaultRooms": srv.persistent_names, "server": "pulsewire-rust",
-            "sfu": srv.cfg.sfu.is_some(), "sfuPorts": srv.cfg.sfu.as_ref().map(|s| { let (a, b) = s.port_range(); format!("{a}-{b}") })
+            "sfu": srv.cfg.sfu.is_some(), "mediaSfu": srv.cfg.sfu.is_some(), "sfuPorts": srv.cfg.sfu.as_ref().map(|s| { let (a, b) = s.port_range(); format!("{a}-{b}") })
         }),
     )
 }

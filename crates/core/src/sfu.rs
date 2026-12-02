@@ -94,6 +94,8 @@ pub struct Sfu {
     /// One ordered job queue per connection, so ICE never overtakes its offer/answer.
     queues: Mutex<HashMap<String, UnboundedSender<Job>>>,
     port: u16,
+    /// Room voice + camera ("media"): one connection per client, see `media_*`.
+    media: Mutex<HashMap<String, MediaConn>>,
 }
 
 fn s(v: Option<&Value>) -> String {
@@ -137,7 +139,7 @@ impl Sfu {
             se.set_nat_1to1_ips(nat_ips.iter().map(|ip| ip.to_string()).collect(), RTCIceCandidateType::Host);
         }
         let api = APIBuilder::new().with_media_engine(media).with_interceptor_registry(registry).with_setting_engine(se).build();
-        Ok(Arc::new(Sfu { api, out: Mutex::new(None), state: Mutex::new(State::default()), queues: Mutex::new(HashMap::new()), port }))
+        Ok(Arc::new(Sfu { api, out: Mutex::new(None), state: Mutex::new(State::default()), queues: Mutex::new(HashMap::new()), port, media: Mutex::new(HashMap::new()) }))
     }
 
     /// First port of the UDP range.
@@ -183,6 +185,9 @@ impl Sfu {
             Job::Publisher { publisher, kind, data } => self.from_publisher(&publisher, &kind, &data).await,
             Job::Viewer { publisher, viewer, kind, data } => self.from_viewer(&publisher, &viewer, &kind, &data).await,
             Job::AddTrack { publisher, viewer, track } => self.add_track_to_viewer(&publisher, &viewer, track).await,
+            Job::Media { client, room, kind, data } => self.media_job(&client, &room, &kind, &data).await,
+            Job::MediaAdd { client, publisher, track } => self.media_add_track(&client, &publisher, track).await,
+            Job::MediaRemove { client, publisher } => self.media_remove_tracks(&client, &publisher).await,
         }
     }
 
@@ -220,6 +225,7 @@ impl Sfu {
     pub fn client_left(self: &Arc<Self>, cid: &str) {
         let me = self.clone();
         let cid = cid.to_string();
+        self.media_leave(&cid);
         tokio::spawn(async move {
             me.stop_publication(&cid, true).await;
             let mine: Vec<(String, String)> = me.state.lock().unwrap().subs.keys().filter(|(_, v)| v == &cid).cloned().collect();
@@ -672,6 +678,394 @@ impl Sfu {
     }
 }
 
+// =============================================================================
+// Room media (voice + camera) through the host, Discord-style.
+//
+// Every client keeps ONE peer connection to the host. The host always offers:
+//   client -> "__sfu__": media-join {sessionId}            (channel "media")
+//   host   -> client   : offer {sessionId, description, uploadMids, tracks}
+//   client -> host     : answer / ice-candidate
+//   host   -> client   : ice-candidate, media-failed
+// Two recvonly slots (audio + video) take the client's microphone and camera; every
+// other member's mic/camera is added as a send track. `tracks` maps each m-line
+// (mid) to whose audio/video it carries, so the client needs no msid guessing.
+// No TURN and no per-pair links: only client <-> host has to work.
+// =============================================================================
+
+/// Camera bitrate ceiling announced to the sender (REMB).
+const MEDIA_CAMERA_BPS: f32 = 1_800_000.0;
+
+struct MediaConn {
+    room: String,
+    session_id: String,
+    pc: Arc<RTCPeerConnection>,
+    upload: Vec<Arc<webrtc::rtp_transceiver::RTCRtpTransceiver>>,
+    /// This client's mic / camera, forwarded to the others.
+    published: Vec<Forwarded>,
+    video_ssrc: Option<u32>,
+    last_pli: Option<Instant>,
+    /// Senders carrying other members' tracks: publisher -> senders.
+    senders: HashMap<String, Vec<Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>>>,
+    awaiting_answer: bool,
+    renegotiate: bool,
+    remote_set: bool,
+    pending_ice: Vec<RTCIceCandidateInit>,
+}
+
+impl Sfu {
+    /// `signal` with channel "media" addressed to the host. Returns true if consumed.
+    pub fn route_media(self: &Arc<Self>, from: &str, room: &str, kind: &str, data: &Value) -> bool {
+        if data.get("channel").and_then(Value::as_str) != Some("media") {
+            return false;
+        }
+        if kind == "media-leave" {
+            self.media_leave(from);
+            return true;
+        }
+        self.enqueue(format!("media:{from}"), Job::Media { client: from.to_string(), room: room.to_string(), kind: kind.to_string(), data: data.clone() });
+        true
+    }
+
+    async fn media_job(self: &Arc<Self>, client: &str, room: &str, kind: &str, data: &Value) {
+        let session_id = s(data.get("sessionId"));
+        match kind {
+            "media-join" => {
+                if let Err(e) = self.media_join(client, room, &session_id).await {
+                    tracing::warn!("media: join of {client} failed: {e}");
+                    self.media_leave(client);
+                    self.send(client, SFU_PEER_ID, "screen-stop", json!({"channel": "media", "sessionId": session_id, "error": e.to_string()}));
+                }
+            }
+            "answer" => {
+                let sdp = data.get("description").and_then(|d| d.get("sdp")).and_then(Value::as_str).unwrap_or("").to_string();
+                let pc = {
+                    let st = self.media.lock().unwrap();
+                    st.get(client).filter(|c| c.session_id == session_id && c.awaiting_answer).map(|c| c.pc.clone())
+                };
+                let Some(pc) = pc else { return };
+                let Ok(answer) = RTCSessionDescription::answer(sdp) else { return };
+                if let Err(e) = pc.set_remote_description(answer).await {
+                    tracing::warn!("media: answer from {client} rejected: {e}");
+                    return;
+                }
+                let (pending, again) = {
+                    let mut st = self.media.lock().unwrap();
+                    let Some(c) = st.get_mut(client) else { return };
+                    c.awaiting_answer = false;
+                    c.remote_set = true;
+                    let again = std::mem::take(&mut c.renegotiate);
+                    (std::mem::take(&mut c.pending_ice), again)
+                };
+                for c in pending {
+                    let _ = pc.add_ice_candidate(c).await;
+                }
+                // New viewers of a camera need a keyframe right away.
+                let publishers: Vec<String> = self.media.lock().unwrap().get(client).map(|c| c.senders.keys().cloned().collect()).unwrap_or_default();
+                for p in publishers {
+                    self.media_keyframe(&p).await;
+                }
+                if again {
+                    self.media_negotiate(client).await;
+                }
+            }
+            "ice-candidate" => {
+                let Some(init) = candidate_init(data) else { return };
+                let pc = {
+                    let mut st = self.media.lock().unwrap();
+                    match st.get_mut(client) {
+                        Some(c) if c.session_id == session_id => {
+                            if c.remote_set {
+                                Some(c.pc.clone())
+                            } else {
+                                c.pending_ice.push(init.clone());
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(pc) = pc {
+                    let _ = pc.add_ice_candidate(init).await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn media_join(self: &Arc<Self>, client: &str, room: &str, session_id: &str) -> anyhow::Result<()> {
+        if session_id.is_empty() || room.is_empty() {
+            anyhow::bail!("bad join");
+        }
+        self.media_leave(client);
+        use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
+        use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
+        let pc = Arc::new(self.api.new_peer_connection(RTCConfiguration::default()).await?);
+        let recv = || Some(RTCRtpTransceiverInit { direction: RTCRtpTransceiverDirection::Recvonly, send_encodings: vec![] });
+        let up_audio = pc.add_transceiver_from_kind(RTPCodecType::Audio, recv()).await?;
+        let up_video = pc.add_transceiver_from_kind(RTPCodecType::Video, recv()).await?;
+        self.media_wire(client, session_id, &pc);
+
+        // Everyone already in the room: their mic / camera go into this connection.
+        let others: Vec<(String, Vec<Arc<TrackLocalStaticRTP>>)> = {
+            let st = self.media.lock().unwrap();
+            st.iter().filter(|(id, c)| c.room == room && id.as_str() != client).map(|(id, c)| (id.clone(), c.published.iter().map(|f| f.local.clone()).collect())).collect()
+        };
+        let mut senders: HashMap<String, Vec<_>> = HashMap::new();
+        for (publisher, tracks) in others {
+            for t in tracks {
+                let sender = pc.add_track(t as Arc<dyn TrackLocal + Send + Sync>).await?;
+                self.media_rtcp_reader(&publisher, sender.clone());
+                senders.entry(publisher.clone()).or_default().push(sender);
+            }
+        }
+        self.media.lock().unwrap().insert(
+            client.to_string(),
+            MediaConn {
+                room: room.to_string(),
+                session_id: session_id.to_string(),
+                pc,
+                upload: vec![up_audio, up_video],
+                published: vec![],
+                video_ssrc: None,
+                last_pli: None,
+                senders,
+                awaiting_answer: false,
+                renegotiate: false,
+                remote_set: false,
+                pending_ice: vec![],
+            },
+        );
+        tracing::info!("media: {client} joined voice in {room}");
+        self.media_negotiate(client).await;
+        Ok(())
+    }
+
+    /// Host offer (initial or after tracks changed). If the previous offer is
+    /// still unanswered, it is redone once the answer arrives.
+    async fn media_negotiate(self: &Arc<Self>, client: &str) {
+        let (pc, sid, upload) = {
+            let mut st = self.media.lock().unwrap();
+            let Some(c) = st.get_mut(client) else { return };
+            if c.awaiting_answer {
+                c.renegotiate = true;
+                return;
+            }
+            c.awaiting_answer = true;
+            (c.pc.clone(), c.session_id.clone(), c.upload.clone())
+        };
+        let result: anyhow::Result<()> = async {
+            let offer = pc.create_offer(None).await?;
+            pc.set_local_description(offer).await?;
+            let local = pc.local_description().await.ok_or_else(|| anyhow::anyhow!("no local description"))?;
+            let mut tracks = serde_json::Map::new();
+            for t in pc.get_transceivers().await {
+                let (Some(mid), Some(track)) = (t.mid(), t.sender().await.track().await) else { continue };
+                let id = track.id().to_string();
+                if let Some((kind, peer)) = id.split_once('-') {
+                    tracks.insert(mid.to_string(), json!({"peer": peer, "kind": kind}));
+                }
+            }
+            let mids: Vec<Option<String>> = upload.iter().map(|t| t.mid().map(|m| m.to_string())).collect();
+            self.send(client, SFU_PEER_ID, "offer", json!({
+                "channel": "media", "sessionId": sid, "description": {"type": "offer", "sdp": local.sdp},
+                "uploadMids": {"audio": mids.first().cloned().flatten(), "video": mids.get(1).cloned().flatten()},
+                "tracks": tracks,
+            }));
+            Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            tracing::warn!("media: offer to {client} failed: {e}");
+            if let Some(c) = self.media.lock().unwrap().get_mut(client) {
+                c.awaiting_answer = false;
+            }
+        }
+    }
+
+    fn media_wire(self: &Arc<Self>, client: &str, session_id: &str, pc: &Arc<RTCPeerConnection>) {
+        let me = Arc::downgrade(self);
+        let (cid, sid) = (client.to_string(), session_id.to_string());
+        pc.on_ice_candidate(Box::new(move |c| {
+            let (me, cid, sid) = (me.clone(), cid.clone(), sid.clone());
+            Box::pin(async move {
+                let (Some(me), Some(c)) = (me.upgrade(), c) else { return };
+                if let Ok(init) = c.to_json() {
+                    me.send(&cid, SFU_PEER_ID, "ice-candidate", json!({"channel": "media", "sessionId": sid, "candidate": {"candidate": init.candidate, "sdpMid": init.sdp_mid, "sdpMLineIndex": init.sdp_mline_index}}));
+                }
+            })
+        }));
+
+        let me = Arc::downgrade(self);
+        let (cid, sid) = (client.to_string(), session_id.to_string());
+        pc.on_peer_connection_state_change(Box::new(move |state| {
+            let (me, cid, sid) = (me.clone(), cid.clone(), sid.clone());
+            Box::pin(async move {
+                if state != RTCPeerConnectionState::Failed {
+                    return;
+                }
+                let Some(me) = me.upgrade() else { return };
+                let current = me.media.lock().unwrap().get(&cid).map(|c| c.session_id == sid).unwrap_or(false);
+                if current {
+                    tracing::warn!("media: connection of {cid} failed");
+                    me.media_leave(&cid);
+                    me.send(&cid, SFU_PEER_ID, "screen-stop", json!({"channel": "media", "sessionId": sid, "error": "соединение с сервером оборвалось"}));
+                }
+            })
+        }));
+
+        let me = Arc::downgrade(self);
+        let cid = client.to_string();
+        pc.on_track(Box::new(move |remote, _receiver, _tx| {
+            let (me, cid) = (me.clone(), cid.clone());
+            Box::pin(async move {
+                let Some(sfu) = me.upgrade() else { return };
+                let kind = remote.kind();
+                let is_video = kind == RTPCodecType::Video;
+                let local = Arc::new(TrackLocalStaticRTP::new(remote.codec().capability.clone(), format!("{}-{cid}", if is_video { "video" } else { "audio" }), format!("pw-{cid}")));
+                let room = {
+                    let mut st = sfu.media.lock().unwrap();
+                    let Some(c) = st.get_mut(&cid) else { return };
+                    c.published.retain(|f| f.kind != kind);
+                    c.published.push(Forwarded { local: local.clone(), kind });
+                    if is_video {
+                        c.video_ssrc = Some(remote.ssrc());
+                    }
+                    c.room.clone()
+                };
+                tracing::info!("media: {cid} sends {}", if is_video { "camera" } else { "voice" });
+                let others: Vec<String> = sfu.media.lock().unwrap().iter().filter(|(id, c)| c.room == room && id.as_str() != cid).map(|(id, _)| id.clone()).collect();
+                for o in others {
+                    sfu.enqueue(format!("media:{o}"), Job::MediaAdd { client: o, publisher: cid.clone(), track: local.clone() });
+                }
+                if is_video {
+                    sfu.media_remb(&cid, remote.ssrc());
+                }
+                drop(sfu);
+                tokio::spawn(async move {
+                    let mut seen = SeqFilter::default();
+                    while let Ok((pkt, _)) = remote.read_rtp().await {
+                        if pkt.payload.is_empty() || !seen.accept(pkt.header.sequence_number) {
+                            continue;
+                        }
+                        if let Err(webrtc::Error::ErrClosedPipe) = local.write_rtp(&pkt).await {
+                            break;
+                        }
+                    }
+                });
+            })
+        }));
+    }
+
+    async fn media_add_track(self: &Arc<Self>, client: &str, publisher: &str, track: Arc<TrackLocalStaticRTP>) {
+        let pc = self.media.lock().unwrap().get(client).map(|c| c.pc.clone());
+        let Some(pc) = pc else { return };
+        // Same publisher re-sending a kind: drop the old sender first.
+        let stale: Vec<_> = {
+            let st = self.media.lock().unwrap();
+            st.get(client).and_then(|c| c.senders.get(publisher)).cloned().unwrap_or_default()
+        };
+        for sender in stale {
+            if let Some(t) = sender.track().await {
+                if t.id() == track.id() {
+                    let _ = pc.remove_track(&sender).await;
+                    if let Some(list) = self.media.lock().unwrap().get_mut(client).and_then(|c| c.senders.get_mut(publisher)) {
+                        list.retain(|s| !Arc::ptr_eq(s, &sender));
+                    }
+                }
+            }
+        }
+        match pc.add_track(track as Arc<dyn TrackLocal + Send + Sync>).await {
+            Ok(sender) => {
+                self.media_rtcp_reader(publisher, sender.clone());
+                if let Some(c) = self.media.lock().unwrap().get_mut(client) {
+                    c.senders.entry(publisher.to_string()).or_default().push(sender);
+                }
+                self.media_negotiate(client).await;
+            }
+            Err(e) => tracing::warn!("media: add track to {client} failed: {e}"),
+        }
+    }
+
+    async fn media_remove_tracks(self: &Arc<Self>, client: &str, publisher: &str) {
+        let (pc, senders) = {
+            let mut st = self.media.lock().unwrap();
+            let Some(c) = st.get_mut(client) else { return };
+            (c.pc.clone(), c.senders.remove(publisher).unwrap_or_default())
+        };
+        if senders.is_empty() {
+            return;
+        }
+        for sender in senders {
+            let _ = pc.remove_track(&sender).await;
+        }
+        self.media_negotiate(client).await;
+    }
+
+    /// Client left the room / disconnected / failed: drop its connection and
+    /// take its tracks out of everyone else's.
+    pub fn media_leave(self: &Arc<Self>, client: &str) {
+        let conn = self.media.lock().unwrap().remove(client);
+        let Some(conn) = conn else { return };
+        close_detached(conn.pc);
+        let others: Vec<String> = self.media.lock().unwrap().iter().filter(|(_, c)| c.room == conn.room).map(|(id, _)| id.clone()).collect();
+        for o in others {
+            self.enqueue(format!("media:{o}"), Job::MediaRemove { client: o, publisher: client.to_string() });
+        }
+        tracing::info!("media: {client} left voice");
+    }
+
+    fn media_rtcp_reader(self: &Arc<Self>, publisher: &str, sender: Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>) {
+        let me = Arc::downgrade(self);
+        let p = publisher.to_string();
+        tokio::spawn(async move {
+            while let Ok((packets, _)) = sender.read_rtcp().await {
+                let wants_keyframe = packets.iter().any(|pkt| {
+                    let any = pkt.as_any();
+                    any.downcast_ref::<PictureLossIndication>().is_some() || any.downcast_ref::<FullIntraRequest>().is_some()
+                });
+                if wants_keyframe {
+                    let Some(sfu) = me.upgrade() else { break };
+                    sfu.media_keyframe(&p).await;
+                }
+            }
+        });
+    }
+
+    async fn media_keyframe(&self, publisher: &str) {
+        let target = {
+            let mut st = self.media.lock().unwrap();
+            let Some(c) = st.get_mut(publisher) else { return };
+            let Some(ssrc) = c.video_ssrc else { return };
+            if c.last_pli.map(|t| t.elapsed() < Duration::from_millis(400)).unwrap_or(false) {
+                return;
+            }
+            c.last_pli = Some(Instant::now());
+            (c.pc.clone(), ssrc)
+        };
+        let _ = target.0.write_rtcp(&[Box::new(PictureLossIndication { sender_ssrc: 0, media_ssrc: target.1 })]).await;
+    }
+
+    fn media_remb(self: &Arc<Self>, client: &str, ssrc: u32) {
+        let me = Arc::downgrade(self);
+        let cid = client.to_string();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                tick.tick().await;
+                let Some(sfu) = me.upgrade() else { break };
+                let pc = match sfu.media.lock().unwrap().get(&cid) {
+                    Some(c) if c.video_ssrc == Some(ssrc) => c.pc.clone(),
+                    _ => break,
+                };
+                let remb = ReceiverEstimatedMaximumBitrate { sender_ssrc: 0, bitrate: MEDIA_CAMERA_BPS, ssrcs: vec![ssrc] };
+                if pc.write_rtcp(&[Box::new(remb)]).await.is_err() && pc.connection_state() == RTCPeerConnectionState::Closed {
+                    break;
+                }
+            }
+        });
+    }
+}
+
 /// Remembers which RTP sequence numbers were already forwarded (wrap-aware).
 struct SeqFilter {
     bits: Vec<u64>,
@@ -740,6 +1134,9 @@ enum Job {
     Publisher { publisher: String, kind: String, data: Value },
     Viewer { publisher: String, viewer: String, kind: String, data: Value },
     AddTrack { publisher: String, viewer: String, track: Arc<TrackLocalStaticRTP> },
+    Media { client: String, room: String, kind: String, data: Value },
+    MediaAdd { client: String, publisher: String, track: Arc<TrackLocalStaticRTP> },
+    MediaRemove { client: String, publisher: String },
 }
 
 #[cfg(test)]

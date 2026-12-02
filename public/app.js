@@ -229,6 +229,7 @@ async function toggleCamera() {
   cameraOn = true;
   playControlSound?.('stream-start');
   emitPresence({ camera: true });
+  if (useMediaSfu()) setMediaSfuCamera(cameraPipeline.track);
   syncCameraOutgoing();
   renderRoom();
 }
@@ -236,6 +237,7 @@ async function toggleCamera() {
 function stopCamera() {
   const wasOn = cameraOn;
   cameraOn = false;
+  setMediaSfuCamera(null);
   for (const peerId of [...cameraOut.keys()]) {
     sendSignal(peerId, 'screen-stop', { channel: 'camera' });
     closeCameraOut(peerId);
@@ -265,7 +267,7 @@ function cameraEncoding(sender) {
 // leaves and transport rebuilds all converge here.
 function syncCameraOutgoing() {
   if (!currentRoom) { if (cameraOn) stopCamera(); return; }
-  if (!cameraOn || !cameraPipeline) return;
+  if (!cameraOn || !cameraPipeline || useMediaSfu()) return;
   for (const p of participants) {
     if (p.id === socket?.id || cameraOut.has(p.id)) continue;
     startCameraOut(p.id).catch(error => console.warn('Camera offer failed', error));
@@ -427,7 +429,7 @@ async function restartCameraPipeline() {
   releaseCameraPipeline();
   try { await ensureCameraPipeline(); } catch (error) { toast(`Камера не перезапустилась: ${error?.message || error}`, 'error'); if (wasOn) stopCamera(); return; }
   if (settingsCameraPreviewActive()) await startCameraPreview();
-  if (wasOn) syncCameraOutgoing();
+  if (wasOn) { if (useMediaSfu()) setMediaSfuCamera(cameraPipeline?.track); else syncCameraOutgoing(); }
   renderVoiceGrid();
 }
 
@@ -477,6 +479,157 @@ function bindCameraUi() {
   els.cameraDeviceSelect?.addEventListener('change', () => {
     cameraSettings.deviceId = els.cameraDeviceSelect.value || ''; saveCameraSettings(); restartCameraPipeline();
   });
+}
+
+// ============================================================ media via host
+// "Через сервер" rooms on a 3.7+ host: ONE connection to the host carries my
+// mic + camera up and everyone else's down (like Discord). No TURN and no
+// per-pair links, so it works wherever the host itself is reachable.
+let mediaSfu = null;          // { pc, sessionId, micSender, videoSender, pendingIce, connected, attempts, timer }
+let mediaSfuAttempts = 0;
+
+function useMediaSfu() {
+  return Boolean(config.mediaSfu && currentRoom && currentRoomMediaMode() === 'relay');
+}
+
+function startMediaSfu() {
+  stopMediaSfu(false);
+  if (!useMediaSfu() || !socket?.connected) return;
+  const sessionId = newScreenSessionId();
+  const pc = new RTCPeerConnection(sfuRtcConfig());
+  const state = { pc, sessionId, micSender: null, videoSender: null, pendingIce: [], connected: false, timer: null };
+  mediaSfu = state;
+  pc.onicecandidate = event => {
+    if (event.candidate && mediaSfu === state) sendSignal(SFU_PEER_ID, 'ice-candidate', { channel: 'media', sessionId, candidate: event.candidate });
+  };
+  pc.onconnectionstatechange = () => {
+    if (mediaSfu !== state) return;
+    if (pc.connectionState === 'connected') {
+      state.connected = true;
+      mediaSfuAttempts = 0;
+      if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+      startStats();
+      resumeMediaPlayback();
+      if (state.videoSender && cameraOn) cameraEncoding(state.videoSender);
+    }
+    if (pc.connectionState === 'failed') retryMediaSfu('соединение с сервером оборвалось');
+    renderRoom();
+  };
+  // ontrack only resumes playback; the mid -> person map from the host's offer
+  // decides whose audio / camera each track is.
+  pc.ontrack = () => applyMediaMap();
+  state.timer = setTimeout(() => { if (mediaSfu === state && !state.connected) retryMediaSfu('сервер не ответил'); }, 15000);
+  sendSignal(SFU_PEER_ID, 'media-join', { channel: 'media', sessionId });
+}
+
+function retryMediaSfu(reason) {
+  if (!currentRoom || !useMediaSfu()) return;
+  mediaSfuAttempts += 1;
+  const delay = Math.min(10000, 1000 * mediaSfuAttempts);
+  if (mediaSfuAttempts === 2) toast(`Голос: ${reason}. Переподключаюсь…`, 'error');
+  stopMediaSfu(false);
+  setTimeout(() => { if (currentRoom && useMediaSfu() && !mediaSfu) startMediaSfu(); }, delay);
+}
+
+function stopMediaSfu(notify = true) {
+  const state = mediaSfu;
+  mediaSfu = null;
+  if (!state) return;
+  if (state.timer) clearTimeout(state.timer);
+  if (notify && socket?.connected) sendSignal(SFU_PEER_ID, 'media-leave', { channel: 'media', sessionId: state.sessionId });
+  state.pc.onicecandidate = state.pc.onconnectionstatechange = state.pc.ontrack = null;
+  try { state.pc.close(); } catch {}
+  for (const [peerId, peer] of [...peers.entries()]) if (peer.sfu) closePeer(peerId);
+  for (const [peerId, entry] of [...cameraIn.entries()]) if (!entry.pc) closeCameraIn(peerId);
+}
+
+async function handleMediaSignal(type, data) {
+  const state = mediaSfu;
+  if (!state || data.sessionId !== state.sessionId) return;
+  const pc = state.pc;
+  if (type === 'offer') {
+    state.map = data.tracks || {};
+    await pc.setRemoteDescription(data.description);
+    const up = data.uploadMids || {};
+    for (const t of pc.getTransceivers()) {
+      if (t.mid && t.mid === up.audio) {
+        t.direction = 'sendonly';
+        state.micSender = t.sender;
+        const mic = localMicStream?.getAudioTracks()[0] || null;
+        if (t.sender.track !== (serverMuted ? null : mic)) await t.sender.replaceTrack(serverMuted ? null : mic);
+      } else if (t.mid && t.mid === up.video) {
+        t.direction = 'sendonly';
+        state.videoSender = t.sender;
+        const cam = cameraOn && cameraPipeline ? cameraPipeline.track : null;
+        if (t.sender.track !== cam) await t.sender.replaceTrack(cam);
+      } else if (t.mid && t.direction !== 'recvonly' && t.direction !== 'inactive') {
+        t.direction = 'recvonly';
+      }
+    }
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    sendSignal(SFU_PEER_ID, 'answer', { channel: 'media', sessionId: state.sessionId, description: pc.localDescription });
+    for (const c of state.pendingIce.splice(0)) await pc.addIceCandidate(c).catch(() => {});
+    applyMediaMap();
+    return;
+  }
+  if (type === 'ice-candidate' && data.candidate) {
+    if (pc.remoteDescription) await pc.addIceCandidate(data.candidate).catch(() => {});
+    else state.pendingIce.push(data.candidate);
+    return;
+  }
+  if (type === 'screen-stop') retryMediaSfu(data.error || 'сервер закрыл соединение');
+}
+
+// Host's mid -> { peer, kind } map: route each received track to that person.
+function applyMediaMap() {
+  const state = mediaSfu;
+  if (!state?.map) return;
+  const audio = new Map(), video = new Map();
+  for (const t of state.pc.getTransceivers()) {
+    const info = t.mid && state.map[t.mid];
+    if (!info || !t.receiver?.track) continue;
+    (info.kind === 'video' ? video : audio).set(info.peer, t.receiver.track);
+  }
+  for (const [peerId, track] of audio) {
+    let peer = peers.get(peerId);
+    if (peer && !peer.sfu) continue; // an old client still talking peer-to-peer
+    if (!peer) {
+      peer = { id: peerId, sfu: true, pc: state.pc, micSender: null, remoteMicStream: new MediaStream([track]), pendingIce: [], audioElement: null, volumePercent: null, rtt: null, relay: true, audioBytesReceived: 0, audioBytesSent: 0 };
+      peers.set(peerId, peer);
+    } else if (peer.remoteMicStream.getAudioTracks()[0] !== track) {
+      peer.remoteMicStream = new MediaStream([track]);
+      if (peer.audioElement) peer.audioElement.srcObject = peer.remoteMicStream;
+      destroyPeerBoostPipeline(peer);
+    }
+    peer.pc = state.pc;
+    const el = ensureRemoteAudio(peer);
+    el.muted = deafened || participantIsServerMuted(peerId);
+    applyPeerVolume(peerId);
+    resumeMediaElement(el);
+  }
+  for (const [peerId, peer] of [...peers.entries()]) if (peer.sfu && !audio.has(peerId)) closePeer(peerId);
+  for (const [peerId, track] of video) {
+    const entry = cameraIn.get(peerId);
+    if (entry && entry.pc) continue;
+    if (!entry || entry.stream.getVideoTracks()[0] !== track) {
+      cameraVideoEls.get(peerId)?.remove();
+      cameraVideoEls.delete(peerId);
+      cameraIn.set(peerId, { pc: null, stream: new MediaStream([track]) });
+      track.addEventListener('unmute', () => renderVoiceGrid());
+    }
+  }
+  for (const [peerId, entry] of [...cameraIn.entries()]) if (!entry.pc && !video.has(peerId)) closeCameraIn(peerId);
+  renderRoom();
+}
+
+async function setMediaSfuCamera(track) {
+  const sender = mediaSfu?.videoSender;
+  if (!sender) return;
+  try {
+    await sender.replaceTrack(track || null);
+    if (track) cameraEncoding(sender);
+  } catch (error) { console.warn('Camera to host failed', error); }
 }
 
 const AVATAR_PACK = [
@@ -1657,11 +1810,15 @@ function attachSocketHandlers(activeSocket) {
     renderChat();
     ensureMicHealthy('вход в комнату').catch(error => console.warn('Microphone post-join repair failed', error));
 
-    for (const peer of existingPeers || []) {
-      try {
-        await makeVoiceOffer(peer.id);
-      } catch (error) {
-        console.error('Offer failed', peer.id, error);
+    if (useMediaSfu()) {
+      startMediaSfu();
+    } else {
+      for (const peer of existingPeers || []) {
+        try {
+          await makeVoiceOffer(peer.id);
+        } catch (error) {
+          console.error('Offer failed', peer.id, error);
+        }
       }
     }
 
@@ -2021,6 +2178,7 @@ async function connectToHost(rawHost) {
     config.turnCredentialExpiresAt = Number(remoteConfig.turnCredentialExpiresAt || 0) || null;
     config.updatesAvailable = remoteConfig.updatesAvailable !== false;
     config.sfu = remoteConfig.sfu === true;
+    config.mediaSfu = remoteConfig.mediaSfu === true;
 
     const hasTurn = relayIceServers(config.iceServers).length > 0;
     if (hasTurn) {
@@ -2363,6 +2521,8 @@ function requireRelayMedia() {
 
 function roomCanStartMedia(roomInfo) {
   const mode = normalizeRoomMediaMode(roomInfo?.mediaMode);
+  // Host-routed media needs no TURN: only the host itself has to be reachable.
+  if (mode === 'relay' && config.mediaSfu) return true;
   if (mode === 'relay') return requireRelayMedia();
   // P2P and AUTO can always start. In AUTO, TURN is an optional fallback.
   return true;
@@ -2501,6 +2661,15 @@ let mediaTransportRebuild = Promise.resolve();
 function rebuildRoomMediaTransport(previousMode, nextMode) {
   mediaTransportRebuild = mediaTransportRebuild.then(async () => {
     if (!currentRoom || normalizeRoomMediaMode(currentRoom.mediaMode) !== nextMode) return;
+    if (normalizeRoomMediaMode(nextMode) === 'relay' && config.mediaSfu) {
+      closeAllPeers();
+      await new Promise(resolve => setTimeout(resolve, 180));
+      startMediaSfu();
+      if (cameraOn) setTimeout(() => setMediaSfuCamera(cameraPipeline?.track), 1500);
+      renderRoom();
+      toast('Комната переключена: всё через сервер');
+      return;
+    }
     if (normalizeRoomMediaMode(nextMode) === 'relay' && !relayMediaReady) {
       closeAllPeers();
       renderRoom();
@@ -2886,9 +3055,11 @@ async function ensureLocalMic(forceNew = false, showErrorToast = true) {
     }, { once:true });
 
     for (const peer of peers.values()) {
+      if (!peer.micSender) continue;
       await peer.micSender.replaceTrack(serverMuted ? null : newTrack);
       try { if (peer.micSender.setStreams) peer.micSender.setStreams(newStream); } catch {}
     }
+    if (mediaSfu?.micSender) await mediaSfu.micSender.replaceTrack(serverMuted ? null : newTrack).catch(() => {});
 
     oldStream?.getTracks().forEach(track => track.stop());
     oldRawStream?.getTracks().forEach(track => track.stop());
@@ -3232,6 +3403,7 @@ async function handleSignalMessage({ from, type, data }) {
   const channel = data?.channel || 'voice';
   if (channel === 'screen') return handleScreenSignal(from, type, data || {});
   if (channel === 'camera') return handleCameraSignal(from, type, data || {});
+  if (channel === 'media') return from === SFU_PEER_ID ? handleMediaSignal(type, data || {}) : undefined;
   return handleVoiceSignal(from, type, data || {});
 }
 
@@ -4185,10 +4357,13 @@ async function exitStreamFullscreen() {
 function closePeer(peerId) {
   const peer = peers.get(peerId);
   if (peer) {
-    peer.pc.onicecandidate = null;
-    peer.pc.ontrack = null;
-    peer.pc.onconnectionstatechange = null;
-    peer.pc.close();
+    if (!peer.sfu) {
+      // A host-routed peer shares the one media connection: never close it here.
+      peer.pc.onicecandidate = null;
+      peer.pc.ontrack = null;
+      peer.pc.onconnectionstatechange = null;
+      peer.pc.close();
+    }
     destroyPeerBoostPipeline(peer);
     peer.audioElement?.remove();
     peers.delete(peerId);
@@ -4201,6 +4376,7 @@ function closePeer(peerId) {
 }
 
 function closeAllPeers() {
+  stopMediaSfu(Boolean(socket?.connected));
   [...new Set([...peers.keys(), ...outgoingScreens.keys(), ...[...incomingScreens.values()].map(x => x.peerId), ...cameraOut.keys(), ...cameraIn.keys()])].forEach(closePeer);
 }
 
@@ -4224,6 +4400,10 @@ async function applyServerMuteEnforcement() {
     try { await peer.micSender.replaceTrack(wantedTrack); }
     catch (error) { console.warn('Failed to enforce server mute on sender', peer.id, error); }
   }));
+  if (mediaSfu?.micSender) {
+    const wanted = serverMuted ? null : track;
+    if (mediaSfu.micSender.track !== wanted) await mediaSfu.micSender.replaceTrack(wanted).catch(() => {});
+  }
   applyOutputLevels();
   renderControls();
 }
@@ -5047,6 +5227,7 @@ function stopStats() {
 
 async function updateStats() {
   for (const peer of peers.values()) {
+    if (peer.sfu) { peer.rtt = Number.isFinite(serverRttMs) ? serverRttMs : null; peer.relay = true; continue; }
     if (peer.pc.connectionState !== 'connected') {
       peer.rtt = null;
       continue;
