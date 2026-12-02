@@ -699,6 +699,10 @@ impl SignallingServer {
                     return mod_err(hub, "Недостаточно прав");
                 }
                 let next = normalize_media_mode(&s(payload.get("mediaMode")));
+                // Since 3.7.1 every room goes through the host (voice SFU); no P2P / AUTO.
+                if next != "relay" {
+                    return mod_err(hub, "Комнаты всегда работают через сервер");
+                }
                 let room = hub.rooms.get_mut(&room_id).unwrap();
                 if room.media_mode == next {
                     return;
@@ -990,7 +994,7 @@ async fn config_handler(State(srv): State<Arc<SignallingServer>>, headers: Heade
         json!({
             "iceServers": turn, "p2pIceServers": stun, "iceTransportPolicy": "all", "relayRequired": false, "turnAvailable": turn_available,
             "mediaRoute": if turn.is_empty() { "p2p" } else { "hybrid" }, "updateOnly": srv.cfg.update_only, "legacyUpdateCompatible": true,
-            "roomMediaModeSwitch": true, "defaultRoomMediaMode": srv.cfg.default_media_mode, "turnCredentialExpiresAt": null, "maxRoomSize": srv.room_limit,
+            "roomMediaModeSwitch": false, "defaultRoomMediaMode": srv.cfg.default_media_mode, "turnCredentialExpiresAt": null, "maxRoomSize": srv.room_limit,
             "signalPort": srv.cfg.port, "updatesAvailable": updates, "updateVersion": srv.update_version(), "updateManifest": "/update/manifest.json",
             "defaultRooms": srv.persistent_names, "server": "pulsewire-rust",
             "sfu": srv.cfg.sfu.is_some(), "mediaSfu": srv.cfg.sfu.is_some(), "sfuPorts": srv.cfg.sfu.as_ref().map(|s| { let (a, b) = s.port_range(); format!("{a}-{b}") })

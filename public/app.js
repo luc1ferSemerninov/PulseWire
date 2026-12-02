@@ -1998,14 +1998,9 @@ function relayIceServers(servers = config.iceServers) {
   });
 }
 
-function normalizeRoomMediaMode(value) {
-  const raw = String(value || '').trim().toLowerCase();
-  if (raw === 'auto' || raw === 'hybrid') return 'auto';
-  if (raw === 'p2p' || raw === 'relay') return raw;
-  const fallback = String(config?.defaultRoomMediaMode || '').trim().toLowerCase();
-  if (fallback === 'auto' || fallback === 'hybrid') return 'auto';
-  if (fallback === 'p2p' || fallback === 'relay') return fallback;
-  return 'auto';
+function normalizeRoomMediaMode() {
+  // Since 3.7.1 everything goes through the server: no direct P2P / AUTO rooms.
+  return 'relay';
 }
 
 function currentRoomMediaMode() {
@@ -5370,7 +5365,7 @@ function renderTopbar() {
   const mediaMode = currentRoomMediaMode();
   els.connectionSummary.textContent = totalOthers ? `${connected}/${totalOthers} links` : (mediaMode === 'auto' ? 'AUTO готов' : mediaMode === 'p2p' ? 'P2P готов' : 'TURN relay готов');
   if (els.roomTransportButton) {
-    els.roomTransportButton.hidden = false;
+    els.roomTransportButton.hidden = true;
     els.roomTransportButton.textContent = mediaMode === 'auto' ? 'Авто' : mediaMode === 'p2p' ? 'Напрямую' : 'Через сервер';
     els.roomTransportButton.classList.toggle('auto', mediaMode === 'auto');
     els.roomTransportButton.classList.toggle('direct', mediaMode === 'p2p');
