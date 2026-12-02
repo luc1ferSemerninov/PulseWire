@@ -790,7 +790,7 @@ output { font-size: 12.5px; font-weight: 600; color: var(--text); font-variant-n
 .fx-bg-mint { background: linear-gradient(135deg, #d7fff4, #7fe3c8); }
 .fx-bg-custom { border: 1.5px dashed var(--line-2); }
 
-/* mic meter: -60..0 dB, marker at the -40 dB "speaking" threshold */
+/* mic meter: -80..0 dB, marker at the -60 dB "speaking" threshold */
 .meter { position: relative; overflow: visible; }
 .meter-fill { border-radius: 8px; }
-.meter::after { content: ""; position: absolute; left: 33.333%; top: -3px; bottom: -3px; width: 2px; border-radius: 1px; background: var(--text-2); opacity: .7; }
+.meter::after { content: ""; position: absolute; left: 25%; top: -3px; bottom: -3px; width: 2px; border-radius: 1px; background: var(--text-2); opacity: .7; }

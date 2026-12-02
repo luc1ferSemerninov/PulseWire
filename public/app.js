@@ -4819,6 +4819,7 @@ async function stopScreenShare() {
 
 async function leaveRoom() {
   if (!currentRoom) return;
+  playUiSound('leave');
   socket?.emit('leave-room');
   if (updateWaitingForLeave) setTimeout(() => maybeAutoUpdate(), 1500);
   closeAllPeers();
@@ -5220,7 +5221,7 @@ function applyOutputLevels() {
   els.masterOutputValue.textContent = `${masterOutputPercent}%`;
 }
 
-const SPEAKING_THRESHOLD_DB = -40;
+const SPEAKING_THRESHOLD_DB = -60;
 
 async function setupVoiceActivity() {
   clearInterval(vadTimer);
@@ -5240,14 +5241,14 @@ async function setupVoiceActivity() {
       let sum = 0;
       for (const sample of buffer) sum += sample * sample;
       const rms = Math.sqrt(sum / buffer.length);
-      // Level in dBFS; the meter shows -60..0 dB.
+      // Level in dBFS; the meter shows -80..0 dB.
       const db = rms > 0 ? 20 * Math.log10(rms) : -120;
-      const percent = Math.max(0, Math.min(100, Math.round((db + 60) / 60 * 100)));
+      const percent = Math.max(0, Math.min(100, Math.round((db + 80) / 80 * 100)));
       els.micLevelBar.style.width = `${percent}%`;
-      els.micLevelText.textContent = db <= -60 ? 'тишина' : `${Math.round(db)} дБ`;
+      els.micLevelText.textContent = db <= -80 ? 'тишина' : `${Math.round(db)} дБ`;
 
       const now = performance.now();
-      // "Speaking" from -40 dBFS (was ~-29 dB: people had to shout to light up).
+      // "Speaking" from -60 dBFS (was ~-29 dB: people had to shout to light up).
       if (!muted && !serverMuted && db > SPEAKING_THRESHOLD_DB) lastLoudAt = now;
       const shouldSpeak = !muted && !serverMuted && now - lastLoudAt < 350;
       if (shouldSpeak !== speaking) setSpeaking(shouldSpeak);
@@ -5278,9 +5279,36 @@ function stopStats() {
   }
 }
 
+async function updateHostMediaStats() {
+  const pc = mediaSfu?.pc;
+  if (!pc || pc.connectionState !== 'connected') return;
+  try {
+    const stats = await pc.getStats();
+    const received = new Map();
+    let sent = 0, changed = false;
+    for (const report of stats.values()) {
+      if (report.type === 'inbound-rtp' && report.kind === 'audio' && report.trackIdentifier) received.set(report.trackIdentifier, Number(report.bytesReceived || 0));
+      if (report.type === 'outbound-rtp' && report.kind === 'audio') sent += Number(report.bytesSent || 0);
+    }
+    for (const peer of peers.values()) {
+      if (!peer.sfu) continue;
+      const trackId = peer.remoteMicStream?.getAudioTracks?.()[0]?.id;
+      const bytes = received.get(trackId) || 0;
+      if (bytes > 0 && !(peer.audioBytesReceived > 0)) changed = true;
+      peer.audioFlowing = bytes > (peer.audioBytesReceived || 0);
+      peer.audioBytesReceived = bytes;
+      peer.audioBytesSent = sent;
+      peer.rtt = Number.isFinite(serverRttMs) ? serverRttMs : null;
+      peer.relay = true;
+    }
+    if (changed) renderMembers();
+  } catch {}
+}
+
 async function updateStats() {
+  await updateHostMediaStats();
   for (const peer of peers.values()) {
-    if (peer.sfu) { peer.rtt = Number.isFinite(serverRttMs) ? serverRttMs : null; peer.relay = true; continue; }
+    if (peer.sfu) continue;
     if (peer.pc.connectionState !== 'connected') {
       peer.rtt = null;
       continue;
@@ -5341,6 +5369,21 @@ function renderRoom() {
   renderChat();
   syncCameraOutgoing();
   linkLegacyPeers();
+  notifyStreamViewers();
+}
+
+// Streamer hears when someone starts / stops watching (Discord-style).
+let knownStreamViewers = null;
+function notifyStreamViewers() {
+  if (!screenStream || !currentRoom) { knownStreamViewers = null; return; }
+  const now = new Set(streamViewers(socket?.id).map(p => p.id));
+  if (knownStreamViewers) {
+    const joined = [...now].filter(id => !knownStreamViewers.has(id));
+    const left = [...knownStreamViewers].filter(id => !now.has(id));
+    if (!deafened && joined.length) playUiSound('viewer-join');
+    else if (!deafened && left.length) playUiSound('viewer-leave');
+  }
+  knownStreamViewers = now;
 }
 
 function renderTopbar() {
@@ -5948,21 +5991,14 @@ function participantName(peerId) {
 function peerConnectionLabel(peerId) {
   if (peerId === socket?.id) return 'Это вы';
   const peer = peers.get(peerId);
-  const state = peer?.pc.connectionState;
-  const mode = currentRoomMediaMode();
-  const route = mode === 'auto' ? (peer?.relay ? 'AUTO · TURN relay' : 'AUTO · P2P direct') : mode === 'p2p' ? 'P2P direct' : 'Server relay';
-  return ({
-    new: currentRoomMediaMode() === 'auto' ? 'AUTO: ищу лучший маршрут' : currentRoomMediaMode() === 'p2p' ? 'Подготовка P2P' : 'Подготовка relay',
-    connecting: 'Соединение…',
-    connected: peer?.audioBytesReceived > 0
-      ? `${route} · голос RX`
-      : peer?.audioBytesSent > 0
-        ? `${route} · TX есть / RX нет`
-        : `${route} · аудио не пошло`,
-    disconnected: 'Связь потеряна',
-    failed: 'Ошибка связи',
-    closed: 'Отключён'
-  })[state] || 'В комнате';
+  if (!peer) return mediaSfu && !mediaSfu.connected ? 'Подключаюсь к серверу…' : 'Подключается…';
+  const state = peer.pc.connectionState;
+  if (state === 'connected') {
+    if (peer.audioBytesReceived > 0) return 'Через сервер';
+    const person = participants.find(p => p.id === peerId);
+    return person?.muted || person?.serverMuted ? 'Через сервер · микрофон выключен' : 'Через сервер · пока не слышно';
+  }
+  return ({ new: 'Подключается…', connecting: 'Подключается…', disconnected: 'Связь потеряна, переподключаюсь…', failed: 'Не удалось подключить звук', closed: 'Отключён' })[state] || 'В комнате';
 }
 
 
@@ -6105,9 +6141,10 @@ const UI_SOUND_FILES = {
   'mic-on': '/sounds/mic-on.wav', 'mic-off': '/sounds/mic-off.wav',
   'deafen-on': '/sounds/deafen-on.wav', 'deafen-off': '/sounds/deafen-off.wav',
   join: '/sounds/join.wav', leave: '/sounds/leave.wav', message: '/sounds/message.wav',
-  'stream-start': '/sounds/stream-start.wav', 'stream-stop': '/sounds/stream-stop.wav'
+  'stream-start': '/sounds/stream-start.wav', 'stream-stop': '/sounds/stream-stop.wav',
+  'viewer-join': '/sounds/viewer-join.wav', 'viewer-leave': '/sounds/viewer-leave.wav'
 };
-const UI_SOUND_GAIN = { 'mic-on': .42, 'mic-off': .42, 'deafen-on': .45, 'deafen-off': .45, join: .40, leave: .40, message: .30, 'stream-start': .36, 'stream-stop': .36 };
+const UI_SOUND_GAIN = { 'mic-on': .42, 'mic-off': .42, 'deafen-on': .45, 'deafen-off': .45, join: .40, leave: .40, message: .30, 'stream-start': .36, 'stream-stop': .36, 'viewer-join': .38, 'viewer-leave': .34 };
 let uiSoundContext = null;
 const uiSoundBuffers = new Map();
 function uiSoundCtx() {

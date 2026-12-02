@@ -145,3 +145,12 @@ render('stream-stop', 1.4, b => {
   strike(b, 0.1, NOTE('G5'), { decay: 0.24, timbre: 'soft', gain: 0.3 });
   strike(b, 0.2, NOTE('C5'), { decay: 0.36, timbre: 'soft', gain: 0.35 });
 }, { mix: 0.22, peak: 0.4 });
+// Someone starts / stops watching your stream: a short two-note "pop" (eye open / close).
+render('viewer-join', 1.0, b => {
+  strike(b, 0, NOTE('A5'), { decay: 0.14, timbre: 'bell', gain: 0.38 });
+  strike(b, 0.07, NOTE('D6'), { decay: 0.22, timbre: 'bell', gain: 0.34 });
+}, { mix: 0.18, peak: 0.36 });
+render('viewer-leave', 1.0, b => {
+  strike(b, 0, NOTE('D6'), { decay: 0.14, timbre: 'soft', gain: 0.3 });
+  strike(b, 0.07, NOTE('A5'), { decay: 0.2, timbre: 'soft', gain: 0.3 });
+}, { mix: 0.18, peak: 0.32 });
