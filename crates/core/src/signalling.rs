@@ -205,6 +205,8 @@ struct Client {
     server_muted: bool,
     /// Streamers whose screen this client is watching right now (shown to everyone).
     watching: Vec<String>,
+    /// Talks voice through the host (3.7+). Older clients still link peer-to-peer.
+    host_media: bool,
 }
 
 struct Room {
@@ -393,7 +395,7 @@ impl Hub {
             "id": c.id, "name": c.display_name.clone().unwrap_or_else(|| "Безымянный пользователь".into()), "avatarId": c.avatar_id,
             "avatarData": if c.avatar_id == "custom" { c.avatar_data.clone() } else { String::new() }, "profileKey": c.profile_key,
             "connectedAt": c.connected_at, "muted": c.muted, "deafened": c.deafened, "screenSharing": c.screen_sharing, "camera": c.camera, "speaking": c.speaking,
-            "serverMuted": c.server_muted, "watching": c.watching, "role": room.map(|r| r.role_of(cid)).unwrap_or("member")
+            "serverMuted": c.server_muted, "watching": c.watching, "hostMedia": c.host_media, "role": room.map(|r| r.role_of(cid)).unwrap_or("member")
         })
     }
     fn room_snapshot(&self, room_id: &str, limit: usize) -> Value {
@@ -828,6 +830,12 @@ impl SignallingServer {
                 if let Some(sfu) = &self.cfg.sfu {
                     // Room voice / camera through the host (one connection per client).
                     if target == SFU_PEER_ID && sfu.route_media(cid, &rid, &kind, &data) {
+                        if kind == "media-join" {
+                            let first = hub.clients.get_mut(cid).map(|c| !std::mem::replace(&mut c.host_media, true)).unwrap_or(false);
+                            if first {
+                                self.emit_room_state(hub, &rid, false);
+                            }
+                        }
                         return;
                     }
                     if (target == SFU_PEER_ID || room.has_member(&target)) && sfu.route(cid, &target, &kind, &data) {
@@ -925,7 +933,7 @@ impl SignallingServer {
         let mut hub = self.hub.lock().unwrap();
         hub.clients.insert(
             id.clone(),
-            Client { id: id.clone(), tx, room_id: None, display_name: None, avatar_id: "initials".into(), avatar_data: String::new(), profile_key: String::new(), connected_at: now_ms(), muted: false, deafened: false, screen_sharing: false, camera: false, speaking: false, server_muted: false, watching: vec![] },
+            Client { id: id.clone(), tx, room_id: None, display_name: None, avatar_id: "initials".into(), avatar_data: String::new(), profile_key: String::new(), connected_at: now_ms(), muted: false, deafened: false, screen_sharing: false, camera: false, speaking: false, server_muted: false, watching: vec![], host_media: false },
         );
         hub.send(&id, "hello", json!({"id": id}));
         hub.send(&id, "rooms-updated", hub.public_rooms(self.room_limit));

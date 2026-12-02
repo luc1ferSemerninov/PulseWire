@@ -522,6 +522,23 @@ function startMediaSfu() {
   sendSignal(SFU_PEER_ID, 'media-join', { channel: 'media', sessionId });
 }
 
+const legacySeenAt = new Map();
+const legacyOffered = new Set();
+let legacyToastShown = new Set();
+function linkLegacyPeers() {
+  if (!useMediaSfu() || !mediaSfu?.connected) return;
+  const now = Date.now();
+  for (const p of participants) {
+    if (p.id === socket?.id || p.hostMedia || peers.has(p.id) || legacyOffered.has(p.id)) continue;
+    if (!legacySeenAt.has(p.id)) { legacySeenAt.set(p.id, now); setTimeout(linkLegacyPeers, 8500); continue; }
+    if (now - legacySeenAt.get(p.id) < 8000) continue;
+    legacyOffered.add(p.id);
+    if (!legacyToastShown.has(p.id)) { legacyToastShown.add(p.id); toast(`У ${p.name} старая версия PulseWire — пусть обновится. Пока соединяю напрямую.`, 'error'); }
+    makeVoiceOffer(p.id).catch(error => console.warn('Legacy voice offer failed', error));
+  }
+  for (const id of [...legacySeenAt.keys()]) if (!participants.some(p => p.id === id)) { legacySeenAt.delete(id); legacyOffered.delete(id); }
+}
+
 function retryMediaSfu(reason) {
   if (!currentRoom || !useMediaSfu()) return;
   mediaSfuAttempts += 1;
@@ -1662,6 +1679,24 @@ async function installAvailableUpdate(manifestOverride = null, { automatic = fal
   }
 }
 
+// Updates install by themselves, but never in the middle of a call: found while
+// in a room -> one notice, installed right after leaving it.
+let updateWaitingForLeave = '';
+async function maybeAutoUpdate() {
+  if (!window.desktopApi?.installUpdate || autoUpdateInFlight) return;
+  if (currentRoom) {
+    const manifest = await checkForUpdates(true).catch(() => null);
+    const latest = String(manifest?.version || '');
+    if (latest && compareVersions(latest, desktopInfo?.version || '0.0.0') > 0 && updateWaitingForLeave !== latest) {
+      updateWaitingForLeave = latest;
+      toast(`Вышла PulseWire ${latest} — обновится сама, когда выйдешь из комнаты`, 'muted');
+    }
+    return;
+  }
+  await autoUpdateFromHost().catch(() => {});
+}
+setInterval(() => maybeAutoUpdate(), 15 * 60 * 1000);
+
 async function autoUpdateFromHost() {
   if (autoUpdateInFlight || !connectedSignalHost || !window.desktopApi?.installUpdate) return false;
   const manifest = await checkForUpdates(true);
@@ -1766,6 +1801,8 @@ function handleFavoriteServersClick(event) {
 
 function attachSocketHandlers(activeSocket) {
   activeSocket.on('connect', () => {
+    setTimeout(() => maybeAutoUpdate(), 2500);
+    refreshHostFeatures();
     els.socketState.textContent = 'В сети';
     els.socketHint.textContent = connectedSignalHost || 'сервер';
     document.querySelector('.network-dot')?.classList.add('online');
@@ -2150,6 +2187,24 @@ async function becomeLocalHost() {
   } finally {
     if (button && !localHostState.running) { button.disabled = false; button.textContent = 'Стать хостом'; }
   }
+}
+
+// The host may have been updated while we stayed connected: re-read what it
+// supports on every (re)connect, otherwise a client keeps the old host's
+// features until restarted (3.7: voice stayed peer-to-peer for those people).
+async function refreshHostFeatures() {
+  const parsed = parseServerEndpoint(connectedSignalHost);
+  if (!parsed) return;
+  try {
+    const remote = await fetch(`http://${parsed.host}:${parsed.port}/config`, { cache: 'no-store' }).then(r => r.json());
+    const before = config.mediaSfu;
+    config.sfu = remote.sfu === true;
+    config.mediaSfu = remote.mediaSfu === true;
+    if (!before && config.mediaSfu && currentRoom && useMediaSfu() && !mediaSfu) {
+      closeAllPeers();
+      startMediaSfu();
+    }
+  } catch {}
 }
 
 async function connectToHost(rawHost) {
@@ -4770,6 +4825,7 @@ async function stopScreenShare() {
 async function leaveRoom() {
   if (!currentRoom) return;
   socket?.emit('leave-room');
+  if (updateWaitingForLeave) setTimeout(() => maybeAutoUpdate(), 1500);
   closeAllPeers();
   await stopScreenShare();
   stopLocalMic();
@@ -5287,6 +5343,7 @@ function renderRoom() {
   renderSideTabs();
   renderChat();
   syncCameraOutgoing();
+  linkLegacyPeers();
 }
 
 function renderTopbar() {
