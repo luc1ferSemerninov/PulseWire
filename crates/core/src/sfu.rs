@@ -861,7 +861,8 @@ impl Sfu {
             for t in pc.get_transceivers().await {
                 let (Some(mid), Some(track)) = (t.mid(), t.sender().await.track().await) else { continue };
                 let id = track.id().to_string();
-                if let Some((kind, peer)) = id.split_once('-') {
+                if let Some((kind, rest)) = id.split_once('-') {
+                    let peer = rest.rsplit_once('-').map(|(p, _)| p).unwrap_or(rest);
                     tracks.insert(mid.to_string(), json!({"peer": peer, "kind": kind}));
                 }
             }
@@ -915,13 +916,17 @@ impl Sfu {
 
         let me = Arc::downgrade(self);
         let cid = client.to_string();
+        // Track ids must be new for every session: when someone re-joins, webrtc-rs
+        // would otherwise "reuse" the old m-line of the same id, fail with
+        // "new track must have the same envelope" and the others hear nothing.
+        let tag: String = session_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
         pc.on_track(Box::new(move |remote, _receiver, _tx| {
-            let (me, cid) = (me.clone(), cid.clone());
+            let (me, cid, tag) = (me.clone(), cid.clone(), tag.clone());
             Box::pin(async move {
                 let Some(sfu) = me.upgrade() else { return };
                 let kind = remote.kind();
                 let is_video = kind == RTPCodecType::Video;
-                let local = Arc::new(TrackLocalStaticRTP::new(remote.codec().capability.clone(), format!("{}-{cid}", if is_video { "video" } else { "audio" }), format!("pw-{cid}")));
+                let local = Arc::new(TrackLocalStaticRTP::new(remote.codec().capability.clone(), format!("{}-{cid}-{tag}", if is_video { "video" } else { "audio" }), format!("pw-{cid}")));
                 let room = {
                     let mut st = sfu.media.lock().unwrap();
                     let Some(c) = st.get_mut(&cid) else { return };
@@ -964,9 +969,10 @@ impl Sfu {
             let st = self.media.lock().unwrap();
             st.get(client).and_then(|c| c.senders.get(publisher)).cloned().unwrap_or_default()
         };
+        let kind_prefix = format!("{}-{publisher}-", track.id().split('-').next().unwrap_or(""));
         for sender in stale {
             if let Some(t) = sender.track().await {
-                if t.id() == track.id() {
+                if t.id().starts_with(&kind_prefix) {
                     let _ = pc.remove_track(&sender).await;
                     if let Some(list) = self.media.lock().unwrap().get_mut(client).and_then(|c| c.senders.get_mut(publisher)) {
                         list.retain(|s| !Arc::ptr_eq(s, &sender));
