@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>PulseWire Overlay</title>
+  <style>
+    @font-face { font-family: "Onest"; font-weight: 400 800; src: url("/fonts/onest/onest-cyrillic.woff2") format("woff2"); unicode-range: U+0400-045F, U+0490-0491; }
+    @font-face { font-family: "Onest"; font-weight: 400 800; src: url("/fonts/onest/onest-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+2000-206F; }
+    :root { --scale: 1; --alpha: .7; --speak: #3fd68f; --danger: #f2555a; --live: #ef4452; }
+    html, body { margin: 0; background: transparent !important; overflow: hidden; height: 100%; }
+    body { font: 600 calc(13px * var(--scale)) / 1.3 "Onest", "Segoe UI", system-ui, sans-serif; color: #fff; user-select: none; -webkit-user-select: none; }
+    #root { display: flex; flex-direction: column; gap: calc(5px * var(--scale)); padding: 4px; }
+    body.corner-bottom #root { position: absolute; left: 0; right: 0; bottom: 0; flex-direction: column-reverse; }
+    body.corner-right #root { align-items: flex-end; }
+    .head { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: calc(3px * var(--scale)) calc(9px * var(--scale)); border-radius: 999px; background: rgba(12, 13, 16, var(--alpha)); font-size: .82em; color: rgba(255,255,255,.75); }
+    body.corner-right .head { align-self: flex-end; }
+    .head i { width: 7px; height: 7px; border-radius: 50%; background: var(--speak); }
+    .head.bad i { background: #f5b74a; }
+    .row { display: inline-flex; align-items: center; gap: calc(7px * var(--scale)); max-width: 100%; transition: opacity .25s; }
+    body.corner-right .row { flex-direction: row-reverse; }
+    .av { position: relative; width: calc(30px * var(--scale)); height: calc(30px * var(--scale)); flex: none; border-radius: 50%; display: grid; place-items: center; overflow: hidden; font-size: .78em; font-weight: 700;
+          background: hsl(var(--avatar-hue, 210) 42% 34%); color: hsl(var(--avatar-hue, 210) 70% 92%); background-size: cover; background-position: center; box-shadow: 0 0 0 2px rgba(0,0,0,.45); transition: box-shadow .12s; }
+    .av.pack-avatar { background: linear-gradient(145deg, var(--avatar-a), var(--avatar-b)); color: #fff; }
+    .av svg { width: 70%; height: 70%; }
+    .row.speaking .av { box-shadow: 0 0 0 2px rgba(0,0,0,.6), 0 0 0 4px var(--speak); }
+    .name { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: calc(4px * var(--scale)) calc(9px * var(--scale)); border-radius: 8px; background: rgba(12, 13, 16, var(--alpha)); text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+    .name span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(180px * var(--scale)); }
+    .row.speaking .name { color: #fff; }
+    .row:not(.speaking) .name span { color: rgba(255,255,255,.82); }
+    .ic { display: inline-grid; width: calc(14px * var(--scale)); height: calc(14px * var(--scale)); }
+    .ic svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+    .ic.off { color: var(--danger); }
+    .ic.warn { color: #f5b74a; }
+    .live { padding: 0 5px; border-radius: 4px; background: var(--live); font-size: .7em; font-weight: 800; letter-spacing: .04em; }
+    .row.self .name { box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); }
+    body.mode-speaking .row:not(.speaking) { display: none; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    const ICON = {
+      mic: '<svg viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M9 9v2a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.7-1.3"/><path d="M19 10a7 7 0 0 1-1.2 4M5 10a7 7 0 0 0 11.3 5.5M12 17v4"/></svg>',
+      deaf: '<svg viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M4 15v-3a8 8 0 0 1 12.6-6.5M20 12v3"/><rect x="3" y="14" width="4" height="6" rx="2"/><path d="M17 14h2a2 2 0 0 1 2 2v2"/></svg>',
+      cam: '<svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></svg>'
+    };
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+    let config = {};
+    let state = null;
+
+    function applyConfig(c) {
+      config = { corner: 'top-left', mode: 'all', scale: 100, opacity: 70, ...c };
+      document.documentElement.style.setProperty('--scale', String(Math.max(0.7, Math.min(1.6, config.scale / 100))));
+      document.documentElement.style.setProperty('--alpha', String(Math.max(0, Math.min(1, config.opacity / 100))));
+      document.body.className = `corner-${config.corner.startsWith('bottom') ? 'bottom' : 'top'} corner-${config.corner.endsWith('right') ? 'right' : 'left'} mode-${config.mode}`;
+      render();
+    }
+
+    function render() {
+      const root = document.getElementById('root');
+      if (!state?.room) { root.innerHTML = ''; return; }
+      const head = config.showHeader === false ? '' : `<div class="head ${state.ping > 160 ? 'bad' : ''}"><i></i>${esc(state.room)}${Number.isFinite(state.ping) ? ` · ${state.ping} мс` : ''}</div>`;
+      root.innerHTML = head + (state.members || []).map(m => `
+        <div class="row ${m.speaking ? 'speaking' : ''} ${m.self ? 'self' : ''}">
+          <div class="av ${esc(m.avatarClass)}" style="${esc(m.avatarStyle)}">${m.avatarHtml || ''}</div>
+          <div class="name">
+            <span>${esc(m.name)}</span>
+            ${m.serverMuted ? `<i class="ic warn">${ICON.mic}</i>` : m.muted ? `<i class="ic off">${ICON.mic}</i>` : ''}
+            ${m.deafened ? `<i class="ic off">${ICON.deaf}</i>` : ''}
+            ${m.camera ? `<i class="ic">${ICON.cam}</i>` : ''}
+            ${m.streaming ? '<b class="live">LIVE</b>' : ''}
+          </div>
+        </div>`).join('');
+    }
+
+    function boot() {
+      const api = window.desktopApi;
+      if (!api) return setTimeout(boot, 200);
+      api.onOverlayState(s => { if (s.request) return; if (s.config) applyConfig(s.config); state = s; render(); });
+      api.onOverlayConfig(c => applyConfig(c));
+      applyConfig({});
+      // ask the main window for a fresh state
+      api.pushOverlayState({ request: true }).catch(() => {});
+    }
+    boot();
+  </script>
+</body>
+</html>

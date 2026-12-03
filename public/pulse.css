@@ -836,3 +836,17 @@ html.has-wallpaper .user-panel { background: color-mix(in srgb, var(--bg) 55%, t
 html.wallpaper-video body { background: #000; }
 .wallpaper-preview.is-video { background: linear-gradient(135deg, var(--surface-2), var(--surface-3)); color: var(--text-2); border-style: solid; }
 .wallpaper-preview.is-video span { display: inline !important; }
+
+/* overlay settings */
+.overlay-settings { display: flex; flex-direction: column; gap: 12px; transition: opacity .15s; }
+.overlay-settings.disabled { opacity: .45; pointer-events: none; }
+.overlay-corners { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.overlay-corners button { position: relative; height: 64px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface); color: var(--text-2); font-size: 12px; font-weight: 600; display: grid; place-items: center; transition: border-color .15s, background .15s; }
+.overlay-corners button i { position: absolute; width: 26px; height: 16px; border-radius: 4px; background: var(--text-3); opacity: .6; }
+.overlay-corners button[data-overlay-corner="top-left"] i { top: 8px; left: 8px; }
+.overlay-corners button[data-overlay-corner="top-right"] i { top: 8px; right: 8px; }
+.overlay-corners button[data-overlay-corner="bottom-left"] i { bottom: 8px; left: 8px; }
+.overlay-corners button[data-overlay-corner="bottom-right"] i { bottom: 8px; right: 8px; }
+.overlay-corners button:hover { border-color: var(--line-2); }
+.overlay-corners button.active { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.overlay-corners button.active i { background: var(--accent); opacity: 1; }

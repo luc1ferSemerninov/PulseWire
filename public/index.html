@@ -278,6 +278,7 @@
         <button type="button" class="settings-nav-item active" data-settings-tab="appearance"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1 0 1.5-.8 1.5-1.6 0-1-.8-1.4-.8-2.4 0-1 .8-1.7 1.8-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/></svg><span>Оформление</span></button>
         <button type="button" class="settings-nav-item" data-settings-tab="voice"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4"/></svg><span>Голос и звук</span></button>
         <button type="button" class="settings-nav-item" data-settings-tab="camera"><svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></svg><span>Камера</span></button>
+        <button type="button" class="settings-nav-item" data-settings-tab="overlay"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><rect x="5.5" y="6.5" width="6" height="5" rx="1"/></svg><span>Оверлей</span></button>
         <button type="button" class="settings-nav-item" data-settings-tab="chat"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg><span>Чат</span></button>
         <button type="button" class="settings-nav-item" data-settings-tab="stream"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>Трансляция</span></button>
         <button type="button" class="settings-nav-item" data-settings-tab="hotkeys"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span>Хоткеи</span></button>
@@ -380,6 +381,29 @@
               <div><strong>Фильтр</strong><span>Цветокоррекция картинки.</span></div>
               <div id="cameraFilterGrid" class="fx-grid"></div>
               <div class="range-setting"><div class="range-setting-head"><div><strong>Яркость</strong><span>Если в комнате темно</span></div><output id="cameraBrightnessValue">100%</output></div><input id="cameraBrightnessSlider" type="range" min="50" max="150" step="5" value="100" /></div>
+            </div>
+          </div>
+
+          <div class="settings-pane" data-settings-pane="overlay">
+            <div class="settings-page-intro"><h3>Оверлей</h3><p>Кто в канале, кто говорит и кто замучен — поверх игры. Клики проходят сквозь оверлей, фокус у игры не забирается.</p></div>
+            <div id="overlayUnavailable" class="settings-card stream-audio-hint warn" hidden>Оверлей работает только в приложении PulseWire.</div>
+            <div class="settings-card"><label class="toggle-row"><div><strong>Показывать оверлей</strong><span>Работает в оконном и «полноэкранном оконном» режиме игры. В эксклюзивном полноэкранном режиме игра рисуется поверх всего.</span></div><input id="overlayEnabledToggle" type="checkbox" /></label></div>
+            <div id="overlaySettingsBody" class="overlay-settings">
+              <div class="settings-card">
+                <div><strong>Положение</strong><span>Угол основного монитора</span></div>
+                <div class="overlay-corners">
+                  <button type="button" data-overlay-corner="top-left"><i></i>Слева сверху</button>
+                  <button type="button" data-overlay-corner="top-right"><i></i>Справа сверху</button>
+                  <button type="button" data-overlay-corner="bottom-left"><i></i>Слева снизу</button>
+                  <button type="button" data-overlay-corner="bottom-right"><i></i>Справа снизу</button>
+                </div>
+              </div>
+              <div class="settings-card">
+                <div class="audio-mode-row"><div><strong>Кого показывать</strong><span>Можно оставить только тех, кто сейчас говорит</span></div><select id="overlayModeSelect"><option value="all">Всех в канале</option><option value="speaking">Только кто говорит</option></select></div>
+                <label class="toggle-row"><div><strong>Название канала и пинг</strong><span>Строчка над списком</span></div><input id="overlayHeaderToggle" type="checkbox" checked /></label>
+                <div class="range-setting"><div class="range-setting-head"><div><strong>Размер</strong></div><output id="overlayScaleValue">100%</output></div><input id="overlayScaleSlider" type="range" min="70" max="160" step="5" value="100" /></div>
+                <div class="range-setting"><div class="range-setting-head"><div><strong>Плотность фона</strong><span>0% — только текст и аватарки</span></div><output id="overlayOpacityValue">70%</output></div><input id="overlayOpacitySlider" type="range" min="0" max="100" step="5" value="70" /></div>
+              </div>
             </div>
           </div>
 

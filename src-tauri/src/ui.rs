@@ -79,6 +79,8 @@ async fn events(State(s): State<Arc<Shared>>, Query(q): Query<HashMap<String, St
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut rx = s.events.subscribe();
+    // The overlay asks for text events only (no stream-audio PCM).
+    let text_only = q.contains_key("text");
     ws.on_upgrade(move |socket| async move {
         let (mut sink, mut stream) = socket.split();
         let reader = tokio::spawn(async move { while let Some(Ok(_)) = stream.next().await {} });
@@ -89,6 +91,7 @@ async fn events(State(s): State<Arc<Shared>>, Query(q): Query<HashMap<String, St
                         break;
                     }
                 }
+                Ok(DesktopEvent::Binary(_)) if text_only => {}
                 Ok(DesktopEvent::Binary(b)) => {
                     if sink.send(Message::Binary(b.to_vec())).await.is_err() {
                         break;

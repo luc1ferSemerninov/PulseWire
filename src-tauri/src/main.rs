@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_mix;
+mod overlay;
 mod audio_apps;
 mod process_audio;
 mod settings;
@@ -307,6 +308,12 @@ pub async fn dispatch(shared: Arc<Shared>, command: &str, arg: Value) -> Result<
             shared.emit("window:fullscreen-changed", json!(fs));
             Ok(json!({"ok": true, "fullscreen": fs}))
         }
+        "overlay" => overlay::apply(&shared, &arg),
+        // main window -> overlay page (and anyone else listening)
+        "overlay-state" => {
+            shared.emit("overlay:state", arg);
+            Ok(json!({"ok": true}))
+        }
         "set-zoom" => {
             let Some(w) = shared.window() else { return Ok(json!({"ok": false})) };
             let p = arg.as_f64().filter(|v| v.is_finite() && *v != 0.0).unwrap_or(100.0).clamp(80.0, 140.0);
@@ -420,6 +427,7 @@ fn main() {
                 .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
                 .additional_browser_args(&browser_args);
             let window = builder.build()?;
+            let _ = overlay::CONTEXT.set(overlay::Context { origin: origin.clone(), bridge: bridge.clone(), browser_args: browser_args.clone() });
             #[cfg(windows)]
             grant_webview_permissions(&window, test_url.as_deref().map(|u| u.split('/').take(3).collect::<Vec<_>>().join("/")).unwrap_or_else(|| origin.clone()));
             if let Err(e) = build_tray(app) {

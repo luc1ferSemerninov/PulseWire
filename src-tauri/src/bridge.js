@@ -37,7 +37,8 @@
   const decoder = new TextDecoder();
   function connectEvents() {
     try {
-      socket = new WebSocket(`${ORIGIN.replace(/^http/, 'ws')}/__desktop/events?token=${encodeURIComponent(TOKEN)}`);
+      const textOnly = window.location.pathname === '/overlay.html' ? '&text=1' : '';
+      socket = new WebSocket(`${ORIGIN.replace(/^http/, 'ws')}/__desktop/events?token=${encodeURIComponent(TOKEN)}${textOnly}`);
     } catch { setTimeout(connectEvents, retry); return; }
     socket.binaryType = 'arraybuffer';
     socket.onopen = () => { retry = 250; };
@@ -76,6 +77,10 @@
     notify: payload => call('notify', payload),
     setWindowFullscreen: enabled => call('set-fullscreen', Boolean(enabled)),
     setZoomPercent: percent => call('set-zoom', Number(percent)),
+    setOverlay: config => call('overlay', config || {}),
+    pushOverlayState: state => call('overlay-state', state || {}),
+    onOverlayState: callback => on('overlay:state', payload => callback(payload || {})),
+    onOverlayConfig: callback => on('overlay:config', payload => callback(payload || {})),
     setShortcuts: shortcuts => call('shortcuts-set', shortcuts),
     onShortcutAction: callback => on('shortcut:action', action => callback(String(action || ''))),
     checkUpdate: server => call('update-check', String(server || '')),

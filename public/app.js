@@ -964,6 +964,90 @@ async function videoToGif(file, { size = 160, fps = 12, maxSeconds = 6, width = 
   }
 }
 
+// ================================================================== overlay
+// Transparent always-on-top window over games (see src-tauri/src/overlay.rs):
+// this window sends it the voice channel state; settings live in Settings ->
+// Overlay and stay on this PC.
+let overlayConfig = (() => {
+  const base = { enabled: false, corner: 'top-left', mode: 'all', scale: 100, opacity: 70, showHeader: true };
+  try { return { ...base, ...JSON.parse(localStorage.getItem('p2p-overlay') || '{}') }; } catch { return base; }
+})();
+let overlayPushTimer = null;
+
+function overlayAvailable() {
+  return Boolean(window.desktopApi?.setOverlay);
+}
+
+function saveOverlayConfig() {
+  try { localStorage.setItem('p2p-overlay', JSON.stringify(overlayConfig)); } catch {}
+}
+
+function overlayState() {
+  if (!currentRoom) return { room: null, config: overlayConfig };
+  const members = participants.map(p => {
+    const self = p.id === socket?.id;
+    return {
+      id: p.id,
+      name: p.name || 'Участник',
+      self,
+      speaking: Boolean(self ? speaking && !muted && !serverMuted : p.speaking && !p.muted),
+      muted: Boolean(self ? muted : p.muted),
+      serverMuted: Boolean(self ? serverMuted : p.serverMuted),
+      deafened: Boolean(self ? deafened : p.deafened),
+      streaming: Boolean(p.screenSharing),
+      camera: Boolean(self ? cameraOn : p.camera),
+      avatarClass: avatarExtraClass(p.avatarId),
+      avatarStyle: avatarInlineStyle(p.avatarId, p.name, p.avatarData),
+      avatarHtml: avatarContent(p.avatarId, p.name)
+    };
+  });
+  return { room: currentRoom.name, ping: Number.isFinite(serverRttMs) ? serverRttMs : null, members, config: overlayConfig };
+}
+
+function queueOverlayPush() {
+  if (!overlayConfig.enabled || !overlayAvailable() || overlayPushTimer) return;
+  overlayPushTimer = setTimeout(() => {
+    overlayPushTimer = null;
+    window.desktopApi.pushOverlayState(overlayState()).catch(() => {});
+  }, 60);
+}
+
+async function applyOverlay() {
+  if (!overlayAvailable()) return;
+  try {
+    await window.desktopApi.setOverlay(overlayConfig);
+    if (overlayConfig.enabled) setTimeout(queueOverlayPush, 400);
+  } catch (error) {
+    toast(`Оверлей не открылся: ${error.message}`, 'error');
+  }
+}
+
+function renderOverlaySettings() {
+  if (!els.overlayEnabledToggle) return;
+  els.overlayEnabledToggle.checked = Boolean(overlayConfig.enabled);
+  els.overlayModeSelect.value = overlayConfig.mode;
+  els.overlayHeaderToggle.checked = overlayConfig.showHeader !== false;
+  els.overlayScaleSlider.value = String(overlayConfig.scale); els.overlayScaleValue.textContent = `${overlayConfig.scale}%`;
+  els.overlayOpacitySlider.value = String(overlayConfig.opacity); els.overlayOpacityValue.textContent = `${overlayConfig.opacity}%`;
+  document.querySelectorAll('[data-overlay-corner]').forEach(b => b.classList.toggle('active', b.dataset.overlayCorner === overlayConfig.corner));
+  els.overlaySettingsBody?.classList.toggle('disabled', !overlayConfig.enabled);
+  if (!overlayAvailable()) els.overlayUnavailable.hidden = false;
+}
+
+function bindOverlayUi() {
+  const changed = (reposition = false) => { saveOverlayConfig(); renderOverlaySettings(); if (reposition) applyOverlay(); else queueOverlayPush(); };
+  els.overlayEnabledToggle?.addEventListener('change', () => { overlayConfig.enabled = els.overlayEnabledToggle.checked; changed(true); toast(overlayConfig.enabled ? 'Оверлей включён' : 'Оверлей выключен', 'muted'); });
+  els.overlayModeSelect?.addEventListener('change', () => { overlayConfig.mode = els.overlayModeSelect.value === 'speaking' ? 'speaking' : 'all'; changed(); });
+  els.overlayHeaderToggle?.addEventListener('change', () => { overlayConfig.showHeader = els.overlayHeaderToggle.checked; changed(); });
+  els.overlayScaleSlider?.addEventListener('input', () => { overlayConfig.scale = clampNumber(els.overlayScaleSlider.value, 100, 70, 160); changed(); });
+  els.overlayOpacitySlider?.addEventListener('input', () => { overlayConfig.opacity = clampNumber(els.overlayOpacitySlider.value, 70, 0, 100); changed(); });
+  document.querySelectorAll('[data-overlay-corner]').forEach(b => b.addEventListener('click', () => { overlayConfig.corner = b.dataset.overlayCorner; changed(true); }));
+  // the overlay page asks for the state when it (re)loads
+  window.desktopApi?.onOverlayState?.(payload => { if (payload?.request && overlayConfig.enabled) { overlayPushTimer = null; window.desktopApi.pushOverlayState(overlayState()).catch(() => {}); } });
+  renderOverlaySettings();
+  if (overlayConfig.enabled) setTimeout(applyOverlay, 1500);
+}
+
 const AVATAR_PACK = [
   { id: 'initials', label: 'Инициалы', kind: null },
   { id: 'ghost', label: 'Ghost', kind: 'ghost', a: '#8d72ff', b: '#4936a8' },
@@ -1108,7 +1192,7 @@ const els = Object.fromEntries([
   'createPrivateToggle', 'createPasswordWrap', 'roomPasswordInput', 'confirmCreateRoomButton',
   'roomPasswordModal', 'roomPasswordTitle', 'roomJoinPasswordInput', 'confirmRoomPasswordButton',
   'roomManageModal', 'manageRoomNameInput', 'manageRoomLockedToggle', 'manageRoomPasswordInput', 'ownerPasswordSettings', 'removeRoomPasswordButton', 'applyRoomManageButton', 'closeRoomButton',
-  'membersTabButton', 'chatTabButton', 'profileBannerPreview', 'profileBannerInput', 'chooseProfileBannerButton', 'removeProfileBannerButton', 'wallpaperPreview', 'wallpaperInput', 'chooseWallpaperButton', 'removeWallpaperButton', 'wallpaperDimSlider', 'wallpaperDimValue', 'wallpaperDimRow', 'cameraButton', 'cameraToggleButton', 'cameraFilterGrid', 'cameraBackgroundGrid', 'cameraBackgroundInput', 'cameraBrightnessSlider', 'cameraBrightnessValue', 'cameraMirrorToggle', 'cameraQualitySelect', 'cameraDeviceSelect', 'cameraPreview', 'cameraPreviewEmpty', 'streamContextMenu', 'voiceDock', 'voiceDockState', 'voiceDockRoom', 'voiceDockSignal', 'profileHeroAvatar', 'profileHeroName', 'chatUnreadBadge', 'membersPane', 'chatPane', 'chatMessages', 'chatTyping', 'chatInput', 'chatSendButton',
+  'membersTabButton', 'chatTabButton', 'overlayEnabledToggle', 'overlayModeSelect', 'overlayHeaderToggle', 'overlayScaleSlider', 'overlayScaleValue', 'overlayOpacitySlider', 'overlayOpacityValue', 'overlaySettingsBody', 'overlayUnavailable', 'profileBannerPreview', 'profileBannerInput', 'chooseProfileBannerButton', 'removeProfileBannerButton', 'wallpaperPreview', 'wallpaperInput', 'chooseWallpaperButton', 'removeWallpaperButton', 'wallpaperDimSlider', 'wallpaperDimValue', 'wallpaperDimRow', 'cameraButton', 'cameraToggleButton', 'cameraFilterGrid', 'cameraBackgroundGrid', 'cameraBackgroundInput', 'cameraBrightnessSlider', 'cameraBrightnessValue', 'cameraMirrorToggle', 'cameraQualitySelect', 'cameraDeviceSelect', 'cameraPreview', 'cameraPreviewEmpty', 'streamContextMenu', 'voiceDock', 'voiceDockState', 'voiceDockRoom', 'voiceDockSignal', 'profileHeroAvatar', 'profileHeroName', 'chatUnreadBadge', 'membersPane', 'chatPane', 'chatMessages', 'chatTyping', 'chatInput', 'chatSendButton',
   'settingsModal', 'settingsPageTitle', 'settingsProfileButton', 'themeGrid', 'themeSoundSetting', 'themeSoundSlider', 'themeSoundValue',
   'uiScaleSlider', 'uiScaleValue', 'chatScaleSlider', 'chatScaleValue', 'themeAccentInput', 'themeAccentPresets', 'resetThemeAccentButton',
   'micSelect', 'speakerSelect', 'micLevelText', 'micLevelBar', 'noiseSuppressionMode', 'noiseGateSetting', 'noiseGateSlider', 'noiseGateValue', 'denoiseStatus',
@@ -1498,6 +1582,7 @@ function bindUi() {
   els.screenGrid.addEventListener('pointerdown', handleStreamPanStart);
   bindCameraUi();
   bindProfileMediaUi();
+  bindOverlayUi();
   els.streamContextMenu?.addEventListener('click', handleStreamMenuClick);
   els.streamContextMenu?.addEventListener('input', handleStreamMenuInput);
   document.addEventListener('pointerdown', event => { if (!event.target.closest?.('#streamContextMenu')) hideStreamMenu(); }, { capture:true });
@@ -1827,7 +1912,7 @@ function applyChatScale() {
 }
 
 function switchSettingsTab(tab) {
-  const allowed = ['appearance','voice','camera','chat','stream','hotkeys','updates'];
+  const allowed = ['appearance','voice','camera','overlay','chat','stream','hotkeys','updates'];
   const previous = settingsActiveTab;
   settingsActiveTab = allowed.includes(tab) ? tab : 'appearance';
   if (settingsActiveTab === 'camera') startCameraPreview();
@@ -1837,7 +1922,7 @@ function switchSettingsTab(tab) {
   queuePersistClientSettings({ settingsActiveTab });
   document.querySelectorAll('[data-settings-tab]').forEach(button => button.classList.toggle('active', button.dataset.settingsTab === settingsActiveTab));
   document.querySelectorAll('[data-settings-pane]').forEach(pane => pane.classList.toggle('active', pane.dataset.settingsPane === settingsActiveTab));
-  const titles = { appearance:'Оформление', voice:'Голос и звук', camera:'Камера', chat:'Чат', stream:'Трансляция', hotkeys:'Хоткеи', updates:'Обновления' };
+  const titles = { appearance:'Оформление', voice:'Голос и звук', camera:'Камера', overlay:'Оверлей', chat:'Чат', stream:'Трансляция', hotkeys:'Хоткеи', updates:'Обновления' };
   if (els.settingsPageTitle) els.settingsPageTitle.textContent = titles[settingsActiveTab] || 'Настройки';
   if (settingsActiveTab === 'updates') checkForUpdates(true).catch(() => {});
 }
@@ -5605,6 +5690,7 @@ function setSpeaking(value) {
   speaking = value;
   emitPresence();
   renderRoom();
+  queueOverlayPush();
 }
 
 function startStats() {
@@ -5713,6 +5799,7 @@ function renderRoom() {
   syncCameraOutgoing();
   linkLegacyPeers();
   notifyStreamViewers();
+  queueOverlayPush();
 }
 
 // Streamer hears when someone starts / stops watching (Discord-style).

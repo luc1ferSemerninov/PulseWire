@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/core", "crates/host", "src-tauri"]
 
 [workspace.package]
-version = "3.8.1"
+version = "3.9.0"
 edition = "2021"
 license = "MIT"
 authors = ["luc1ferSemerninov"]
