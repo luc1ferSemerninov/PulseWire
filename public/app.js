@@ -802,7 +802,7 @@ const els = Object.fromEntries([
   'shareSystemAudioToggle', 'screenResolutionSelect', 'screenFpsSelect', 'screenBitrateSlider', 'screenBitrateValue',
   'streamSettingsModal', 'liveScreenResolutionSelect', 'liveScreenFpsSelect', 'liveScreenBitrateSlider', 'liveScreenBitrateValue',
   'actualScreenQuality', 'applyLiveStreamSettingsButton', 'liveChangeScreenSourceButton', 'liveShareSystemAudioToggle', 'liveScreenAudioHint',
-  'settingsScreenResolutionSelect', 'settingsScreenFpsSelect', 'settingsScreenBitrateSlider', 'settingsScreenBitrateValue', 'ownStreamPreviewToggle', 'streamBufferSlider', 'streamBufferValue', 'settingsScreenPrioritySelect', 'liveScreenPrioritySelect', 'settingsScreenCodecSelect', 'screenAudioAppSelect', 'refreshAudioAppsButton', 'screenAudioAppHint',
+  'settingsScreenResolutionSelect', 'settingsScreenFpsSelect', 'settingsScreenBitrateSlider', 'settingsScreenBitrateValue', 'ownStreamPreviewToggle', 'streamBufferSlider', 'streamBufferValue', 'settingsScreenPrioritySelect', 'liveScreenPrioritySelect', 'settingsScreenCodecSelect', 'settingsScreenEngineSelect', 'screenAudioAppSelect', 'refreshAudioAppsButton', 'screenAudioAppHint',
   'updateCurrentVersion', 'updateLatestVersion', 'updateServerLabel', 'updateStatus', 'checkUpdateButton', 'installUpdateButton',
   'micTestButton', 'micTestState', 'speakerTestButton', 'speakerTestState', 'ownerTakeoverModal', 'ownerTakeoverPasswordInput', 'confirmOwnerTakeoverButton', 'bootSplash', 'bootSplashText', 'bootSplashProgress'
 ].map(id => [id, document.getElementById(id)]));
@@ -912,6 +912,14 @@ let screenBitrateMbps = clampNumber(localStorage.getItem('p2p-screen-bitrate'), 
 let screenPriority = localStorage.getItem('p2p-screen-priority') === 'resolution' ? 'resolution' : 'fps';
 // 'h264' = GPU encoder (default); 'av1' = ~30-40 % less traffic, CPU encoder (libaom).
 let screenCodec = localStorage.getItem('p2p-screen-codec') === 'av1' ? 'av1' : 'h264';
+// 'native' = PulseWire captures (Windows.Graphics.Capture) and encodes (GPU H.264 via
+// Media Foundation) itself with raised GPU priority and publishes to the host SFU;
+// 'webview' = the old getDisplayMedia path inside WebView2.
+let screenEngine = localStorage.getItem('p2p-screen-engine') === 'webview' ? 'webview' : 'native';
+let nativeVideoSourceId = ''; // set while the current stream is captured natively
+let nativeSourceLabel = '';
+let nativeScreenSupported = null;
+const screenAudioSessionIds = new WeakMap(); // stream -> process-audio session id
 // Whole-screen shares: '' = all system sound except PulseWire, else only this app's sound (by exe name).
 let screenAudioApp = String(localStorage.getItem('p2p-screen-audio-app') || '');
 let sfuViewerCount = null; // viewers reported by the host for my current stream
@@ -1153,6 +1161,12 @@ function bindUi() {
     localStorage.setItem('p2p-screen-codec', screenCodec);
     queuePersistClientSettings({ screenCodec });
     toast(screenCodec === 'av1' ? 'Сильное сжатие (AV1) включится со следующего запуска трансляции' : 'Обычное сжатие (H.264) включится со следующего запуска трансляции', 'muted');
+  });
+  els.settingsScreenEngineSelect?.addEventListener('change', () => {
+    screenEngine = els.settingsScreenEngineSelect.value === 'webview' ? 'webview' : 'native';
+    localStorage.setItem('p2p-screen-engine', screenEngine);
+    queuePersistClientSettings({ screenEngine });
+    toast(screenEngine === 'native' ? 'Захват PulseWire включится со следующего запуска трансляции' : 'Системный захват включится со следующего запуска трансляции', 'muted');
   });
   els.liveScreenPrioritySelect?.addEventListener('change', () => setScreenPriority(els.liveScreenPrioritySelect.value));
   els.streamBufferSlider?.addEventListener('input', () => {
@@ -1406,6 +1420,7 @@ async function hydratePersistentSettings() {
   if (Number.isFinite(Number(durable.screenFps))) screenFps = clampNumber(durable.screenFps, 60, 30, 60);
   if (durable.screenPriority === 'fps' || durable.screenPriority === 'resolution') screenPriority = durable.screenPriority;
   if (durable.screenCodec === 'h264' || durable.screenCodec === 'av1') screenCodec = durable.screenCodec;
+  if (durable.screenEngine === 'native' || durable.screenEngine === 'webview') screenEngine = durable.screenEngine;
   if (typeof durable.screenAudioApp === 'string') screenAudioApp = durable.screenAudioApp.slice(0, 64);
   if (Number.isFinite(Number(durable.streamBufferMs))) streamBufferMs = clampNumber(durable.streamBufferMs, 150, 0, 500);
   if (Number.isFinite(Number(durable.screenBitrateMbps))) screenBitrateMbps = clampNumber(durable.screenBitrateMbps, 12, 2, 40);
@@ -1537,6 +1552,7 @@ function syncSettingsHubControls() {
   if (els.streamBufferSlider) els.streamBufferSlider.value = String(streamBufferMs);
   if (els.settingsScreenPrioritySelect) els.settingsScreenPrioritySelect.value = screenPriority;
   if (els.settingsScreenCodecSelect) els.settingsScreenCodecSelect.value = screenCodec;
+  if (els.settingsScreenEngineSelect) els.settingsScreenEngineSelect.value = screenEngine;
   if (els.streamBufferValue) els.streamBufferValue.textContent = streamBufferLabel();
   if (els.updateCurrentVersion) els.updateCurrentVersion.textContent = desktopInfo?.version || '—';
   if (els.updateServerLabel) els.updateServerLabel.textContent = connectedSignalHost || 'не подключён';
@@ -3597,6 +3613,7 @@ async function createProcessAudioTrack(sourceId) {
     await prepareScreenAudioTrack(track);
     return {
       track,
+      sessionId,
       cleanup: async () => {
         processAudioRendererSessions.delete(sessionId);
         try { node?.port?.postMessage({ type:'reset' }); } catch {}
@@ -3622,6 +3639,7 @@ async function attachProcessAudioToStream(videoStream, sourceId) {
     ...videoStream.getVideoTracks(),
     processAudio.track
   ]);
+  screenAudioSessionIds.set(combined, processAudio.sessionId);
   screenCaptureCleanup.set(combined, async () => {
     await processAudio.cleanup();
     videoStream.getTracks().forEach(track => { try { track.stop(); } catch {} });
@@ -3816,6 +3834,15 @@ async function applyScreenCaptureQuality() {
   }
   track.contentHint = screenContentHint();
   for (const state of outgoingScreens.values()) {
+    if (state.native) {
+      try {
+        const result = await window.desktopApi.nativeScreenUpdate(nativeScreenOptions());
+        Object.assign(state, { width: result?.width, height: result?.height, encoder: result?.encoder });
+      } catch (error) {
+        toast(`Захват PulseWire не принял настройки: ${error.message}`, 'error');
+      }
+      continue;
+    }
     for (const sender of state.pc.getSenders()) await tuneScreenSender(sender);
     // The host caps the streamer with REMB from the last offer: re-offer so a new
     // bitrate limit reaches it.
@@ -3836,6 +3863,13 @@ function updateActualScreenQuality() {
   const size = settings.width && settings.height ? `${settings.width}×${settings.height}` : 'размер неизвестен';
   const fps = settings.frameRate ? `${Math.round(settings.frameRate)} FPS` : 'FPS неизвестен';
   els.actualScreenQuality.textContent = `Захват: ${size} · ${fps} · лимит ${screenBitrateMbps} Мбит/с`;
+  if (nativeCaptureActive()) {
+    els.actualScreenQuality.textContent = 'Захват PulseWire: подключение к хосту…';
+    fetchNativeScreenStats().then(st => {
+      if (st?.active && els.actualScreenQuality) els.actualScreenQuality.textContent = nativeStatsLine(st, true);
+    }).catch(() => {});
+    return;
+  }
   const sender = [...outgoingScreens.values()].find(state => state.videoSender)?.videoSender;
   sender?.getStats?.().then(report => {
     let out = null;
@@ -3939,6 +3973,12 @@ function preferSfuScreenCodecs(transceiver) {
 // the connection warm). The host wakes us up before a new viewer subscribes, and
 // the encoder resumes with a keyframe, so the first picture arrives right away.
 async function applySfuVideoPause() {
+  const nativeState = outgoingScreens.get(SFU_PEER_ID);
+  if (nativeState?.native) {
+    window.desktopApi.nativeScreenUpdate({ videoActive: sfuViewerCount !== 0 }).catch(error => console.warn('Native pause failed', error));
+    renderRoom();
+    return;
+  }
   const sender = outgoingScreens.get(SFU_PEER_ID)?.videoSender;
   if (!sender) return;
   const active = sfuViewerCount !== 0;
@@ -3955,10 +3995,17 @@ async function applySfuVideoPause() {
 }
 
 async function startSfuPublish() {
-  if (!sfuActiveForStream()) return null;
+  if (!sfuActiveForStream()) {
+    if (nativeCaptureActive()) await failNativeShare('хост без трансляций через сервер (SFU)');
+    return null;
+  }
   try {
     return await startOutgoingScreen(SFU_PEER_ID);
   } catch (error) {
+    if (nativeCaptureActive()) {
+      await failNativeShare(String(error?.message || error));
+      return null;
+    }
     console.warn('SFU publish failed, falling back to peer-to-peer streams', error);
     fallbackFromSfu('не удалось подключиться к хосту');
     return null;
@@ -3967,6 +4014,11 @@ async function startSfuPublish() {
 
 function fallbackFromSfu(reason = '') {
   if (!localScreenSessionId || sfuFallbackSession === localScreenSessionId) return;
+  if (nativeCaptureActive()) {
+    // The native stream exists only on the host: without it there is nothing to fall back to.
+    stopNativeShareWithMessage(`трансляция через хост недоступна${reason ? ` (${reason})` : ''}`);
+    return;
+  }
   sfuFallbackSession = localScreenSessionId;
   closeOutgoingScreen(SFU_PEER_ID, false);
   toast(`Трансляция через хост недоступна${reason ? ` (${reason})` : ''}. Перехожу на прямую раздачу.`, 'error');
@@ -3979,6 +4031,7 @@ async function startOutgoingScreen(peerId) {
   // Requiring peers.has(peerId) made screen-subscribe silently disappear whenever
   // the voice transport was still being built or had just been rebuilt.
   const viaSfu = peerId === SFU_PEER_ID;
+  if (nativeCaptureActive()) return viaSfu ? startNativeOutgoing() : null;
   if (!viaSfu && !participants.some(participant => participant.id === peerId)) {
     console.warn('Ignoring screen subscribe from non-room participant', peerId);
     return null;
@@ -4096,6 +4149,8 @@ async function handleScreenSignal(from, type, data) {
 
   if (type === 'screen-subscribe') {
     if (!screenStream || !localScreenSessionId) return;
+    // A native stream lives only on the host; the viewer retries until the host has it.
+    if (nativeCaptureActive()) return;
     // Normally the host answers subscribes for SFU streams. If one still reaches
     // us (publication not ready yet / lost), serve that viewer directly instead
     // of leaving them on "connecting" forever.
@@ -4151,6 +4206,12 @@ async function handleScreenSignal(from, type, data) {
   if (type === 'answer') {
     const state = outgoingScreens.get(from);
     if (!state || state.sessionId !== sessionId) return;
+    if (state.native) {
+      await window.desktopApi.nativeScreenAnswer(data.description?.sdp);
+      state.pc.remoteDescription = data.description;
+      for (const candidate of state.pendingIce.splice(0)) await window.desktopApi.nativeScreenIce(candidate).catch(() => {});
+      return;
+    }
     await state.pc.setRemoteDescription(data.description);
     await flushScreenIce(state);
     for (const sender of state.pc.getSenders()) await tuneScreenSender(sender);
@@ -4160,6 +4221,11 @@ async function handleScreenSignal(from, type, data) {
   if (type === 'ice-candidate' && data.candidate) {
     const outgoing = outgoingScreens.get(from);
     if (outgoing?.sessionId === sessionId) {
+      if (outgoing.native) {
+        if (outgoing.pc.remoteDescription) await window.desktopApi.nativeScreenIce(data.candidate).catch(error => console.warn('Native ICE failed', error));
+        else outgoing.pendingIce.push(data.candidate);
+        return;
+      }
       if (outgoing.pc.remoteDescription) await outgoing.pc.addIceCandidate(data.candidate);
       else outgoing.pendingIce.push(data.candidate);
       return;
@@ -4311,6 +4377,10 @@ function closeOutgoingScreen(peerId, notify = false) {
   if (!state) return;
   outgoingScreens.delete(peerId);
   if (notify) sendSignal(peerId, 'screen-stop', { channel: 'screen', sessionId: state.sessionId });
+  if (state.native) {
+    window.desktopApi?.nativeScreenStop?.(state.nativeId).catch(() => {});
+    return;
+  }
   state.pc.onicecandidate = null;
   state.pc.onconnectionstatechange = null;
   state.pc.close();
@@ -4507,8 +4577,220 @@ function applyDeafenState() {
 async function openScreenPicker(mode = 'start') {
   screenPickerMode = screenStream && mode === 'start' ? 'switch' : mode;
   if (!window.desktopApi) return false;
-  await startSystemPickerShare(screenPickerMode === 'switch');
+  const switching = screenPickerMode === 'switch';
+  // A running stream keeps its engine when only the source changes.
+  const useNative = switching && screenStream ? nativeCaptureActive() : await nativeEngineUsable();
+  if (useNative) await openNativeScreenPicker(switching);
+  else await startSystemPickerShare(switching);
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Native capture: src-tauri/src/native_screen. PulseWire captures the screen or a
+// window itself (Windows.Graphics.Capture), encodes H.264 on the GPU with raised
+// GPU priority and publishes straight to the host SFU. The page only relays the
+// signalling; the picture never enters the WebView.
+// ---------------------------------------------------------------------------
+
+let nativeScreenStateBound = false;
+let nativeStatsCache = { at: 0, value: null, pending: null };
+
+function nativeCaptureActive() {
+  return Boolean(nativeVideoSourceId);
+}
+
+async function nativeEngineUsable() {
+  if (screenEngine !== 'native' || !window.desktopApi?.nativeScreenStart || !config.sfu) return false;
+  if (nativeScreenSupported === null) {
+    try { nativeScreenSupported = Boolean((await window.desktopApi.nativeScreenSupported())?.supported); }
+    catch { nativeScreenSupported = false; }
+  }
+  return nativeScreenSupported;
+}
+
+function nativeScreenOptions() {
+  const size = screenResolutionSize(screenResolution);
+  return { fps: screenFps, bitrateKbps: screenBitrateMbps * 1000, maxWidth: size?.[0] || 0, maxHeight: size?.[1] || 0 };
+}
+
+// Stand-in video track so every "is there a stream / own preview" path keeps working.
+function createNativePlaceholderStream(label) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 360;
+  const g = canvas.getContext('2d');
+  const draw = () => {
+    g.fillStyle = '#0b0c0e';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.textAlign = 'center';
+    g.fillStyle = '#eceef2';
+    g.font = '600 22px Onest, "Segoe UI", sans-serif';
+    g.fillText('Трансляция идёт через захват PulseWire', 320, 168);
+    g.fillStyle = '#a3a8b3';
+    g.font = '16px Onest, "Segoe UI", sans-serif';
+    g.fillText(String(label || '').slice(0, 64), 320, 202);
+  };
+  draw();
+  const stream = canvas.captureStream(1);
+  const timer = setInterval(() => { if (!nativeCaptureActive()) clearInterval(timer); else draw(); }, 1000);
+  return stream;
+}
+
+async function openNativeScreenPicker(switching = false) {
+  let sources = [];
+  try { sources = (await window.desktopApi.getNativeScreenSources()) || []; }
+  catch (error) { console.warn('Native source list failed', error); }
+  if (!sources.length) {
+    toast('Не удалось получить список экранов. Использую системный выбор.', 'muted');
+    return startSystemPickerShare(switching);
+  }
+  syncScreenQualityControls(false);
+  if (els.screenPickerTitle) els.screenPickerTitle.textContent = switching ? 'Сменить источник' : 'Что показываем?';
+  if (els.screenPickerSubtitle) els.screenPickerSubtitle.textContent = 'Захват PulseWire: видеокарта кодирует H.264 с повышенным приоритетом, FPS не проседает в играх.';
+  const card = (source, index) => `<button type="button" class="screen-source-card" data-native-source="${index}">${source.sourceType === 'screen' ? ICON.screen : ''}<strong>${escapeHtml(source.name)}</strong><small>${escapeHtml(source.detail || '')}</small></button>`;
+  const screens = sources.map((source, index) => [source, index]).filter(([source]) => source.sourceType === 'screen');
+  const windows = sources.map((source, index) => [source, index]).filter(([source]) => source.sourceType !== 'screen');
+  els.screenSourceGrid.innerHTML = (screens.length ? `<div class="screen-source-group">Экраны</div>${screens.map(([source, index]) => card(source, index)).join('')}` : '')
+    + (windows.length ? `<div class="screen-source-group">Окна</div>${windows.map(([source, index]) => card(source, index)).join('')}` : '');
+  els.screenSourceGrid.onclick = async event => {
+    const button = event.target.closest('[data-native-source]');
+    const source = button ? sources[Number(button.dataset.nativeSource)] : null;
+    if (!source) return;
+    els.screenSourceGrid.onclick = null;
+    persistPickerScreenQuality();
+    hideModal('screenPickerModal');
+    await startNativeShare(source, switching);
+  };
+  showModal('screenPickerModal');
+}
+
+async function startNativeShare(source, switching = false) {
+  const audioSourceId = source.sourceType === 'screen' ? 'screen:0:0' : source.id;
+  const sourceType = source.sourceType === 'screen' ? 'screen' : 'window';
+  if (switching && screenStream && nativeCaptureActive()) {
+    try {
+      await window.desktopApi.nativeScreenUpdate({ sourceId: source.id, ...nativeScreenOptions() });
+      nativeVideoSourceId = source.id;
+      nativeSourceLabel = source.name;
+      const audioChanged = audioSourceId !== currentScreenSourceId;
+      currentScreenSourceId = audioSourceId;
+      currentScreenSourceType = sourceType;
+      if (audioChanged && screenStream.getAudioTracks().length) await replaceLiveScreenAudio(true);
+      toast('Источник экрана сменён без остановки стрима');
+    } catch (error) {
+      toast(`Не удалось сменить источник: ${error.message}. Старый стрим продолжает работать.`, 'error');
+    }
+    renderRoom();
+    return true;
+  }
+  if (screenStream) await stopScreenShare();
+  const withAudio = Boolean(screenSystemAudioEnabled);
+  const placeholder = createNativePlaceholderStream(source.name);
+  nativeVideoSourceId = source.id;
+  nativeSourceLabel = source.name;
+  const stream = await attachScreenAudio(placeholder, audioSourceId, withAudio);
+  const audioMeta = screenAudioMeta(stream, withAudio);
+  currentScreenSourceId = audioSourceId;
+  currentScreenSourceType = sourceType;
+  await activateScreenStream(stream);
+  if (screenStream !== stream) return false;
+  currentScreenSourceId = audioSourceId;
+  currentScreenSourceType = sourceType;
+  if (withAudio && !audioMeta.active && audioMeta.error) toast(`Трансляция идёт без звука: ${audioMeta.error}`, 'error');
+  return true;
+}
+
+async function startNativeOutgoing() {
+  const current = outgoingScreens.get(SFU_PEER_ID);
+  if (current?.native && current.sessionId === localScreenSessionId) return current;
+  closeOutgoingScreen(SFU_PEER_ID, false);
+  bindNativeScreenState();
+  const sessionId = localScreenSessionId;
+  const startedWith = { sourceId: nativeVideoSourceId, audioSessionId: screenAudioSessionIds.get(screenStream) || '' };
+  const audioTrack = screenStream?.getAudioTracks?.()[0] || null;
+  const result = await window.desktopApi.nativeScreenStart({
+    ...startedWith,
+    ...nativeScreenOptions(),
+    audioEnabled: Boolean(audioTrack?.enabled)
+  });
+  if (!screenStream || localScreenSessionId !== sessionId || !nativeCaptureActive()) {
+    window.desktopApi.nativeScreenStop(result?.sessionId).catch(() => {});
+    return null;
+  }
+  // The source or its audio may have been switched while the capture was starting.
+  const nowAudio = screenAudioSessionIds.get(screenStream) || '';
+  if (nowAudio !== startedWith.audioSessionId || nativeVideoSourceId !== startedWith.sourceId) {
+    window.desktopApi.nativeScreenUpdate({
+      sourceId: nativeVideoSourceId, audioSessionId: nowAudio,
+      audioEnabled: Boolean(screenStream.getAudioTracks()[0]?.enabled)
+    }).catch(error => console.warn('Native late update failed', error));
+  }
+  // Minimal RTCPeerConnection stand-in for the generic outgoing-screen bookkeeping.
+  const pc = {
+    connectionState: 'connecting', signalingState: 'stable', remoteDescription: null,
+    getSenders: () => [], getReceivers: () => [], getStats: async () => new Map(), close() {}
+  };
+  const state = {
+    peerId: SFU_PEER_ID, sessionId, pc, pendingIce: [], bytesSent: 0, videoSender: null, audioSender: null,
+    sfu: true, native: true, nativeId: result.sessionId, encoder: result.encoder, width: result.width, height: result.height
+  };
+  outgoingScreens.set(SFU_PEER_ID, state);
+  sendSignal(SFU_PEER_ID, 'offer', {
+    channel: 'screen', sessionId, description: { type: 'offer', sdp: result.offer }, maxBitrateKbps: screenBitrateMbps * 1000
+  });
+  toast(`Захват PulseWire: ${result.width}×${result.height} · ${result.fps} FPS · ${result.encoder}`, 'muted');
+  return state;
+}
+
+function bindNativeScreenState() {
+  if (nativeScreenStateBound || !window.desktopApi?.onNativeScreenState) return;
+  nativeScreenStateBound = true;
+  window.desktopApi.onNativeScreenState(payload => {
+    const state = outgoingScreens.get(SFU_PEER_ID);
+    if (!state?.native || String(payload.sessionId || '') !== state.nativeId) return;
+    const phase = String(payload.phase || '');
+    if (['connecting', 'connected', 'disconnected', 'failed', 'closed'].includes(phase)) state.pc.connectionState = phase;
+    if (phase === 'failed') return fallbackFromSfu('соединение с хостом оборвалось');
+    if (phase === 'error') return stopNativeShareWithMessage(String(payload.error || 'ошибка захвата'));
+    if (phase === 'ended') {
+      toast('Окно, которое ты показывал, закрылось. Трансляция остановлена.', 'muted');
+      stopScreenShare().catch(() => {});
+      return;
+    }
+    renderRoom();
+  });
+}
+
+function stopNativeShareWithMessage(reason) {
+  toast(`Трансляция остановлена: ${reason}`, 'error');
+  stopScreenShare().catch(() => {});
+}
+
+async function failNativeShare(reason) {
+  console.warn('Native capture failed, switching to the WebView capture', reason);
+  await stopScreenShare();
+  toast(`Захват PulseWire не запустился: ${reason}. Включаю системный захват.`, 'error');
+  await startSystemPickerShare(false);
+}
+
+function fetchNativeScreenStats() {
+  const now = Date.now();
+  if (nativeStatsCache.pending) return nativeStatsCache.pending;
+  if (now - nativeStatsCache.at < 900) return Promise.resolve(nativeStatsCache.value);
+  nativeStatsCache.pending = window.desktopApi.nativeScreenStats()
+    .then(value => { nativeStatsCache = { at: Date.now(), value, pending: null }; return value; })
+    .catch(() => { nativeStatsCache.pending = null; return null; });
+  return nativeStatsCache.pending;
+}
+
+function nativeStatsLine(st, detailed) {
+  const mbps = (Number(st.bitrateKbps || 0) / 1000).toFixed(1);
+  if (!detailed) return `${st.width}×${st.height} · ${Math.round(st.fps || 0)} FPS · ${mbps} Мбит/с · PulseWire`;
+  if (st.paused) return `Захват PulseWire: ${st.width}×${st.height} · пауза — никто не смотрит · кодер ${st.encoder}`;
+  const conn = { connected: 'через хост', connecting: 'подключение…', checking: 'подключение…', disconnected: 'связь прерывается', failed: 'нет связи' }[st.connection] || st.connection;
+  let line = `Захват PulseWire: ${st.width}×${st.height} · отправка ${Math.round(st.fps || 0)}/${st.targetFps} FPS · новых кадров от источника ${Math.round(st.captureFps || 0)}/с · ${mbps} Мбит/с · кодер ${st.encoder} · ${conn}`;
+  if (st.droppedPerSec >= 1) line += ` · ⚠ кодер не успевает (${Math.round(st.droppedPerSec)} кадр/с пропущено)`;
+  return line;
 }
 
 async function toggleScreenShare() {
@@ -4634,6 +4916,7 @@ async function toggleOwnStreamAudio(force = null) {
   }
   const enable = force === null ? !tracks.some(track => track.enabled) : Boolean(force);
   tracks.forEach(track => { track.enabled = enable; });
+  if (nativeCaptureActive()) window.desktopApi.nativeScreenUpdate({ audioEnabled: enable }).catch(() => {});
   toast(enable ? 'Зрители снова слышат звук трансляции' : 'Звук трансляции выключен для зрителей', 'muted');
   renderScreenGrid();
 }
@@ -4726,6 +5009,7 @@ async function activateScreenStream(stream) {
   renderRoom();
   // Host SFU: one upload to the host, the host serves every viewer.
   await startSfuPublish();
+  if (screenStream !== stream) return; // stopped while publishing (native capture failed)
   emitPresence({ screenSharing: true });
   renderRoom();
 }
@@ -4761,6 +5045,10 @@ async function switchScreenStream(nextStream, { silent = false } = {}) {
   const operations = [];
   for (const state of outgoingScreens.values()) {
     operations.push((async () => {
+      if (state.native) {
+        await window.desktopApi.nativeScreenUpdate({ audioSessionId: screenAudioSessionIds.get(nextStream) || '', audioEnabled: Boolean(nextAudio?.enabled) });
+        return;
+      }
       let renegotiate = false;
       if (state.videoSender) {
         await state.videoSender.replaceTrack(nextVideo);
@@ -4805,6 +5093,8 @@ async function stopScreenShare() {
   currentScreenSourceId = '';
   currentScreenSourceType = '';
   hideModal('streamSettingsModal');
+  nativeVideoSourceId = '';
+  nativeSourceLabel = '';
 
   for (const peerId of [...outgoingScreens.keys()]) {
     const state = outgoingScreens.get(peerId);
@@ -5340,7 +5630,7 @@ async function updateStats() {
   }
 
   for (const state of outgoingScreens.values()) {
-    if (state.pc.connectionState !== 'connected') continue;
+    if (state.native || state.pc.connectionState !== 'connected') continue;
     try {
       const stats = await state.pc.getStats();
       state.bytesSent = [...stats.values()].filter(r => r.type === 'outbound-rtp' && r.kind === 'video').reduce((sum, r) => sum + Number(r.bytesSent || 0), 0);
@@ -6322,7 +6612,10 @@ async function refreshStreamQualityLabels() {
     if (!quality) continue;
     try {
       let line = '';
-      if (peerId === socket?.id) {
+      if (peerId === socket?.id && nativeCaptureActive()) {
+        const st = await fetchNativeScreenStats();
+        if (st?.active) line = nativeStatsLine(st, false);
+      } else if (peerId === socket?.id) {
         const sender = [...outgoingScreens.values()].find(state => state.videoSender)?.videoSender;
         const report = sender ? await sender.getStats() : null;
         report?.forEach(stat => {
