@@ -533,7 +533,7 @@ function linkLegacyPeers() {
     if (!legacySeenAt.has(p.id)) { legacySeenAt.set(p.id, now); setTimeout(linkLegacyPeers, 8500); continue; }
     if (now - legacySeenAt.get(p.id) < 8000) continue;
     legacyOffered.add(p.id);
-    if (!legacyToastShown.has(p.id)) { legacyToastShown.add(p.id); toast(`У ${p.name} старая версия PulseWire — пусть обновится. Пока соединяю напрямую.`, 'error'); }
+    if (!legacyToastShown.has(p.id)) { legacyToastShown.add(p.id); toast(`У ${p.name} старая версия PulseWire — пусть обновится. Пока соединяю по запасной схеме.`, 'error'); }
     makeVoiceOffer(p.id).catch(error => console.warn('Legacy voice offer failed', error));
   }
   for (const id of [...legacySeenAt.keys()]) if (!participants.some(p => p.id === id)) { legacySeenAt.delete(id); legacyOffered.delete(id); }
@@ -649,6 +649,186 @@ async function setMediaSfuCamera(track) {
   } catch (error) { console.warn('Camera to host failed', error); }
 }
 
+// ============================================== profile media & wallpaper
+// Animated avatars and profile banners live on the host (`/media`): the profile
+// carries only `media:<id>`. The original files stay in IndexedDB so they can
+// be re-uploaded after a host restart. The wallpaper never leaves this PC.
+const MEDIA_MAX_BYTES = 4 * 1024 * 1024;
+let profileBanner = (() => { const v = localStorage.getItem('p2p-profile-banner') || ''; return /^media:[0-9a-f]{16}$/.test(v) ? v : ''; })();
+let pendingProfileBanner = profileBanner;
+let wallpaperUrl = '';
+let wallpaperDim = clampNumber(localStorage.getItem('p2p-wallpaper-dim'), 45, 0, 90);
+
+function isMediaRef(value) {
+  return /^media:[0-9a-f]{16}$/.test(String(value || ''));
+}
+function hostHttpBase() {
+  const parsed = parseServerEndpoint(connectedSignalHost);
+  return parsed ? `http://${parsed.host}:${parsed.port}` : '';
+}
+function mediaUrl(ref) {
+  const base = hostHttpBase();
+  return isMediaRef(ref) && base ? `${base}/media/${ref.slice(6)}` : '';
+}
+async function uploadMedia(blob) {
+  const base = hostHttpBase();
+  if (!base) throw new Error('сначала подключись к серверу');
+  if (blob.size > MEDIA_MAX_BYTES) throw new Error('файл больше 4 МБ');
+  // text/plain keeps it a "simple" request: no CORS preflight to the host.
+  const response = await fetch(`${base}/media`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: blob });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.id) throw new Error(result.error || `сервер ответил ${response.status}`);
+  return `media:${result.id}`;
+}
+
+function mediaDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('pulsewire-media', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('files');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function mediaDbPut(key, blob) {
+  const db = await mediaDb();
+  await new Promise((resolve, reject) => { const tx = db.transaction('files', 'readwrite'); blob ? tx.objectStore('files').put(blob, key) : tx.objectStore('files').delete(key); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+  db.close();
+}
+async function mediaDbGet(key) {
+  const db = await mediaDb();
+  const value = await new Promise(resolve => { const req = db.transaction('files').objectStore('files').get(key); req.onsuccess = () => resolve(req.result || null); req.onerror = () => resolve(null); });
+  db.close();
+  return value;
+}
+
+// After (re)connecting: put our avatar / banner back if the host lost them.
+async function ensureProfileMediaOnHost() {
+  for (const [ref, key] of [[customAvatarData, 'avatar'], [profileBanner, 'banner']]) {
+    if (!isMediaRef(ref)) continue;
+    try {
+      const head = await fetch(mediaUrl(ref), { method: 'HEAD', cache: 'no-store' });
+      if (head.ok) continue;
+      const blob = await mediaDbGet(key);
+      if (blob) await uploadMedia(blob);
+    } catch (error) { console.warn('Profile media re-upload failed', key, error); }
+  }
+}
+
+async function isAnimatedImage(file) {
+  if (/gif/i.test(file.type)) return true;
+  if (!/webp/i.test(file.type)) return false;
+  const head = new Uint8Array(await file.slice(0, 64 * 1024).arrayBuffer());
+  for (let i = 12; i < head.length - 4; i++) if (head[i] === 0x41 && head[i + 1] === 0x4E && head[i + 2] === 0x49 && head[i + 3] === 0x4D) return true; // "ANIM"
+  return false;
+}
+
+async function scaleImageToBlob(file, maxW, maxH, type = 'image/jpeg', quality = 0.86) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxW / bitmap.width, maxH / bitmap.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  return await new Promise(resolve => canvas.toBlob(resolve, type, quality));
+}
+
+// ---------------------------------------------------------------- banner
+function bannerStyle(ref) {
+  const url = mediaUrl(ref);
+  return url ? `background-image:url('${url}')` : '';
+}
+
+function renderProfileBannerEditor() {
+  if (els.profileBannerPreview) {
+    els.profileBannerPreview.style.cssText = bannerStyle(pendingProfileBanner);
+    els.profileBannerPreview.classList.toggle('has-image', Boolean(pendingProfileBanner));
+  }
+  if (els.removeProfileBannerButton) els.removeProfileBannerButton.disabled = !pendingProfileBanner;
+  const heroBanner = document.querySelector('.profile-hero-banner');
+  if (heroBanner) {
+    heroBanner.style.cssText = bannerStyle(pendingProfileBanner);
+    heroBanner.classList.toggle('has-image', Boolean(pendingProfileBanner));
+  }
+}
+
+async function handleProfileBannerFile() {
+  const file = els.profileBannerInput?.files?.[0];
+  if (els.profileBannerInput) els.profileBannerInput.value = '';
+  if (!file) return;
+  try {
+    if (!/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) throw new Error('нужен GIF, PNG, JPG или WebP');
+    const animated = await isAnimatedImage(file);
+    const blob = animated ? file : await scaleImageToBlob(file, 1200, 480);
+    if (blob.size > MEDIA_MAX_BYTES) throw new Error('анимированный фон до 4 МБ');
+    toast('Загружаю фон профиля…', 'muted');
+    pendingProfileBanner = await uploadMedia(blob);
+    await mediaDbPut('banner', blob).catch(() => {});
+    renderProfileBannerEditor();
+    toast(animated ? 'Анимированный фон готов — нажми «Сохранить»' : 'Фон готов — нажми «Сохранить»');
+  } catch (error) {
+    toast(`Фон не принят: ${error.message}`, 'error');
+  }
+}
+
+// ---------------------------------------------------------------- wallpaper
+function applyWallpaper() {
+  const root = document.documentElement;
+  root.classList.toggle('has-wallpaper', Boolean(wallpaperUrl));
+  if (wallpaperUrl) root.style.setProperty('--wallpaper', `url("${wallpaperUrl}")`);
+  else root.style.removeProperty('--wallpaper');
+  root.style.setProperty('--wallpaper-dim', String(wallpaperDim / 100));
+  if (els.wallpaperPreview) {
+    els.wallpaperPreview.style.backgroundImage = wallpaperUrl ? `url("${wallpaperUrl}")` : '';
+    els.wallpaperPreview.classList.toggle('has-image', Boolean(wallpaperUrl));
+  }
+  if (els.removeWallpaperButton) els.removeWallpaperButton.disabled = !wallpaperUrl;
+  if (els.wallpaperDimSlider) { els.wallpaperDimSlider.value = String(wallpaperDim); els.wallpaperDimValue.textContent = `${wallpaperDim}%`; }
+  if (els.wallpaperDimRow) els.wallpaperDimRow.hidden = !wallpaperUrl;
+}
+
+async function loadWallpaper() {
+  try {
+    const blob = await mediaDbGet('wallpaper');
+    if (wallpaperUrl) URL.revokeObjectURL(wallpaperUrl);
+    wallpaperUrl = blob ? URL.createObjectURL(blob) : '';
+  } catch { wallpaperUrl = ''; }
+  applyWallpaper();
+}
+
+async function handleWallpaperFile() {
+  const file = els.wallpaperInput?.files?.[0];
+  if (els.wallpaperInput) els.wallpaperInput.value = '';
+  if (!file) return;
+  try {
+    if (!/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) throw new Error('нужен GIF, PNG, JPG или WebP');
+    const animated = await isAnimatedImage(file);
+    const blob = animated ? file : await scaleImageToBlob(file, 2560, 1440, 'image/jpeg', 0.88);
+    if (blob.size > 30 * 1024 * 1024) throw new Error('файл больше 30 МБ');
+    await mediaDbPut('wallpaper', blob);
+    await loadWallpaper();
+    toast('Обои поставлены');
+  } catch (error) {
+    toast(`Обои не поставились: ${error.message}`, 'error');
+  }
+}
+
+function bindProfileMediaUi() {
+  els.chooseProfileBannerButton?.addEventListener('click', () => els.profileBannerInput?.click());
+  els.profileBannerPreview?.addEventListener('click', () => els.profileBannerInput?.click());
+  els.profileBannerInput?.addEventListener('change', handleProfileBannerFile);
+  els.removeProfileBannerButton?.addEventListener('click', () => { pendingProfileBanner = ''; renderProfileBannerEditor(); });
+  els.chooseWallpaperButton?.addEventListener('click', () => els.wallpaperInput?.click());
+  els.wallpaperPreview?.addEventListener('click', () => els.wallpaperInput?.click());
+  els.wallpaperInput?.addEventListener('change', handleWallpaperFile);
+  els.removeWallpaperButton?.addEventListener('click', async () => { await mediaDbPut('wallpaper', null).catch(() => {}); await loadWallpaper(); toast('Обои убраны', 'muted'); });
+  els.wallpaperDimSlider?.addEventListener('input', () => {
+    wallpaperDim = clampNumber(els.wallpaperDimSlider.value, 45, 0, 90);
+    localStorage.setItem('p2p-wallpaper-dim', String(wallpaperDim));
+    applyWallpaper();
+  });
+  loadWallpaper();
+}
+
 const AVATAR_PACK = [
   { id: 'initials', label: 'Инициалы', kind: null },
   { id: 'ghost', label: 'Ghost', kind: 'ghost', a: '#8d72ff', b: '#4936a8' },
@@ -687,6 +867,7 @@ function normalizeAvatarId(value) {
 function normalizeAvatarData(value) {
   const data = String(value || '');
   if (!data || data.length > MAX_CUSTOM_AVATAR_DATA) return '';
+  if (/^media:[0-9a-f]{16}$/.test(data)) return data; // animated avatar on the host
   return /^data:image\/(?:webp|png|jpeg);base64,[a-z0-9+/=]+$/i.test(data) ? data : '';
 }
 function getAvatarSpec(id) {
@@ -698,7 +879,9 @@ function avatarInlineStyle(id, name, avatarData = '') {
   const normalized = normalizeAvatarId(id);
   if (normalized === 'custom') {
     const safeData = normalizeAvatarData(avatarData);
-    if (safeData) return `background-image:url(${safeData});background-size:cover;background-position:center;background-repeat:no-repeat;`;
+    const src = isMediaRef(safeData) ? mediaUrl(safeData) : safeData;
+    // Single quotes: this string goes into style="..." attributes of templates.
+    if (src) return `background-image:url('${src}');background-size:cover;background-position:center;background-repeat:no-repeat;`;
     return `--avatar-hue:${avatarHue(name)}`;
   }
   const spec = getAvatarSpec(normalized);
@@ -790,7 +973,7 @@ const els = Object.fromEntries([
   'createPrivateToggle', 'createPasswordWrap', 'roomPasswordInput', 'confirmCreateRoomButton',
   'roomPasswordModal', 'roomPasswordTitle', 'roomJoinPasswordInput', 'confirmRoomPasswordButton',
   'roomManageModal', 'manageRoomNameInput', 'manageRoomLockedToggle', 'manageRoomPasswordInput', 'ownerPasswordSettings', 'removeRoomPasswordButton', 'applyRoomManageButton', 'closeRoomButton',
-  'membersTabButton', 'chatTabButton', 'cameraButton', 'cameraToggleButton', 'cameraFilterGrid', 'cameraBackgroundGrid', 'cameraBackgroundInput', 'cameraBrightnessSlider', 'cameraBrightnessValue', 'cameraMirrorToggle', 'cameraQualitySelect', 'cameraDeviceSelect', 'cameraPreview', 'cameraPreviewEmpty', 'streamContextMenu', 'voiceDock', 'voiceDockState', 'voiceDockRoom', 'voiceDockSignal', 'profileHeroAvatar', 'profileHeroName', 'chatUnreadBadge', 'membersPane', 'chatPane', 'chatMessages', 'chatTyping', 'chatInput', 'chatSendButton',
+  'membersTabButton', 'chatTabButton', 'profileBannerPreview', 'profileBannerInput', 'chooseProfileBannerButton', 'removeProfileBannerButton', 'wallpaperPreview', 'wallpaperInput', 'chooseWallpaperButton', 'removeWallpaperButton', 'wallpaperDimSlider', 'wallpaperDimValue', 'wallpaperDimRow', 'cameraButton', 'cameraToggleButton', 'cameraFilterGrid', 'cameraBackgroundGrid', 'cameraBackgroundInput', 'cameraBrightnessSlider', 'cameraBrightnessValue', 'cameraMirrorToggle', 'cameraQualitySelect', 'cameraDeviceSelect', 'cameraPreview', 'cameraPreviewEmpty', 'streamContextMenu', 'voiceDock', 'voiceDockState', 'voiceDockRoom', 'voiceDockSignal', 'profileHeroAvatar', 'profileHeroName', 'chatUnreadBadge', 'membersPane', 'chatPane', 'chatMessages', 'chatTyping', 'chatInput', 'chatSendButton',
   'settingsModal', 'settingsPageTitle', 'settingsProfileButton', 'themeGrid', 'themeSoundSetting', 'themeSoundSlider', 'themeSoundValue',
   'uiScaleSlider', 'uiScaleValue', 'chatScaleSlider', 'chatScaleValue', 'themeAccentInput', 'themeAccentPresets', 'resetThemeAccentButton',
   'micSelect', 'speakerSelect', 'micLevelText', 'micLevelBar', 'noiseSuppressionMode', 'noiseGateSetting', 'noiseGateSlider', 'noiseGateValue', 'denoiseStatus',
@@ -1177,6 +1360,7 @@ function bindUi() {
   els.screenGrid.addEventListener('dblclick', handleScreenGridDoubleClick);
   els.screenGrid.addEventListener('contextmenu', handleScreenGridContextMenu);
   bindCameraUi();
+  bindProfileMediaUi();
   els.streamContextMenu?.addEventListener('click', handleStreamMenuClick);
   els.streamContextMenu?.addEventListener('input', handleStreamMenuInput);
   document.addEventListener('pointerdown', event => { if (!event.target.closest?.('#streamContextMenu')) hideStreamMenu(); }, { capture:true });
@@ -1377,6 +1561,7 @@ async function hydratePersistentSettings() {
   if (durableProfile.avatarId) avatarId = normalizeAvatarId(durableProfile.avatarId);
   customAvatarData = normalizeAvatarData(durableProfile.avatarData);
   if (avatarId === 'custom' && !customAvatarData) avatarId = 'initials';
+  if (typeof durableProfile.banner === 'string') profileBanner = isMediaRef(durableProfile.banner) ? durableProfile.banner : '';
   if (durable.theme) currentTheme = normalizeThemeId(durable.theme);
   if (durable.themeAccent !== undefined) themeAccent = normalizeAccentColor(durable.themeAccent);
   if (Number.isFinite(Number(durable.themeSoundPercent))) themeSoundPercent = clampNumber(durable.themeSoundPercent, 18, 0, 100);
@@ -1802,6 +1987,7 @@ function handleFavoriteServersClick(event) {
 function attachSocketHandlers(activeSocket) {
   activeSocket.on('connect', () => {
     setTimeout(() => maybeAutoUpdate(), 2500);
+    ensureProfileMediaOnHost();
     refreshHostFeatures();
     els.socketState.textContent = 'В сети';
     els.socketHint.textContent = connectedSignalHost || 'сервер';
@@ -2318,8 +2504,10 @@ function openProfile() {
   els.displayNameInput.value = displayName || '';
   pendingAvatarId = avatarId;
   pendingCustomAvatarData = customAvatarData;
+  pendingProfileBanner = profileBanner;
   renderAvatarPack();
   renderCustomAvatarState();
+  renderProfileBannerEditor();
   showModal('profileModal');
   setTimeout(() => els.displayNameInput.focus(), 30);
 }
@@ -2337,10 +2525,12 @@ function saveProfile() {
   if (avatarId === 'custom' && !customAvatarData) avatarId = 'initials';
   localStorage.setItem('p2p-display-name', displayName);
   localStorage.setItem('p2p-avatar-id', avatarId);
-  persistClientSettings({ profile: { displayName, avatarId, avatarData: customAvatarData, profileKey } });
+  profileBanner = isMediaRef(pendingProfileBanner) ? pendingProfileBanner : '';
+  localStorage.setItem('p2p-profile-banner', profileBanner);
+  persistClientSettings({ profile: { displayName, avatarId, avatarData: customAvatarData, profileKey, banner: profileBanner } });
   hideModal('profileModal');
   updateSelfIdentity();
-  if (socket?.connected) socket.emit('profile-update', { displayName, avatarId, avatarData: avatarId === 'custom' ? customAvatarData : '', profileKey });
+  if (socket?.connected) socket.emit('profile-update', { displayName, avatarId, avatarData: avatarId === 'custom' ? customAvatarData : '', profileKey, banner: profileBanner });
   toast('Профиль сохранён');
 }
 
@@ -2389,9 +2579,17 @@ async function handleCustomAvatarFile() {
   const file = els.customAvatarInput?.files?.[0];
   if (!file) return;
   try {
-    if (!/^image\/(?:png|jpeg|webp)$/i.test(file.type || '')) throw new Error('Нужен PNG, JPG или WebP');
-    if (file.size > 8 * 1024 * 1024) throw new Error('Исходная картинка больше 8 МБ');
-    pendingCustomAvatarData = await compressCustomAvatar(file);
+    if (!/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) throw new Error('Нужен GIF, PNG, JPG или WebP');
+    if (await isAnimatedImage(file)) {
+      // Animated: kept as is (GIF / animated WebP) and stored on the host.
+      if (file.size > MEDIA_MAX_BYTES) throw new Error('Анимированная аватарка до 4 МБ');
+      toast('Загружаю анимированную аватарку…', 'muted');
+      pendingCustomAvatarData = await uploadMedia(file);
+      await mediaDbPut('avatar', file).catch(() => {});
+    } else {
+      if (file.size > 8 * 1024 * 1024) throw new Error('Исходная картинка больше 8 МБ');
+      pendingCustomAvatarData = await compressCustomAvatar(file);
+    }
     pendingAvatarId = 'custom';
     renderAvatarPack();
     renderCustomAvatarState();
@@ -2432,7 +2630,7 @@ function renderCustomAvatarState() {
   els.customAvatarPreview.classList.toggle('has-image', hasCustom);
   els.customAvatarPreview.innerHTML = hasCustom ? '' : '<span>+</span>';
   els.customAvatarPreview.style.cssText = hasCustom ? avatarInlineStyle('custom', displayName || 'P2P', pendingCustomAvatarData) : '';
-  if (els.customAvatarState) els.customAvatarState.textContent = hasCustom ? 'Своя картинка готова · 256×256 WebP' : 'PNG / JPG / WebP · до 8 МБ';
+  if (els.customAvatarState) els.customAvatarState.textContent = hasCustom ? (isMediaRef(pendingCustomAvatarData) ? 'Анимированная аватарка готова' : 'Своя картинка готова · 256×256 WebP') : 'GIF анимируется · PNG / JPG / WebP';
   if (els.removeCustomAvatarButton) els.removeCustomAvatarButton.disabled = !hasCustom;
   renderProfileHero();
 }
@@ -2617,7 +2815,7 @@ async function createRoom() {
   if (isPrivate && password.length < 4) return toast('Пароль должен быть минимум 4 символа', 'error');
   if (!(await prepareMicrophoneForRoomEntry())) return;
   if (!socket?.connected) return toast('Сначала подключись к серверу', 'error');
-  socket.emit('create-room', { roomName, displayName, avatarId, avatarData: avatarId === 'custom' ? customAvatarData : '', profileKey, isPrivate, password });
+  socket.emit('create-room', { roomName, displayName, avatarId, avatarData: avatarId === 'custom' ? customAvatarData : '', profileKey, banner: profileBanner, isPrivate, password });
 }
 
 async function joinRoomById(rawRoomId, password = null, bypassPrivatePrompt = false) {
@@ -2639,7 +2837,7 @@ async function joinRoomById(rawRoomId, password = null, bypassPrivatePrompt = fa
   }
   if (!(await prepareMicrophoneForRoomEntry())) return;
   if (!socket?.connected) return toast('Сначала подключись к серверу', 'error');
-  socket.emit('join-room', { roomId, displayName, avatarId, avatarData: avatarId === 'custom' ? customAvatarData : '', profileKey, password: password || '' });
+  socket.emit('join-room', { roomId, displayName, avatarId, avatarData: avatarId === 'custom' ? customAvatarData : '', profileKey, banner: profileBanner, password: password || '' });
 }
 
 function requestRoomPassword(room, invalid = false) {
@@ -5493,7 +5691,7 @@ function renderVoiceGrid() {
     return `
       <article class="voice-card ${participant.speaking && !isMuted ? 'speaking' : ''} ${isMuted ? 'is-muted' : ''} ${self ? 'is-self' : ''} ${hasCamera ? 'has-camera' : ''}" data-profile-peer="${escapeHtml(participant.id)}">
         ${hasCamera ? `<div data-cam-slot="${escapeHtml(participant.id)}"></div>` : ''}
-        <div class="voice-card-glow" style="${avatarInlineStyle(participant.avatarId, participant.name, participant.avatarData)}"></div>
+        ${isMediaRef(participant.banner) ? `<div class="voice-card-banner" style="${bannerStyle(participant.banner)}"></div>` : `<div class="voice-card-glow" style="${avatarInlineStyle(participant.avatarId, participant.name, participant.avatarData)}"></div>`}
         <div class="voice-card-top">
           ${role === 'owner' ? `<span class="tile-chip owner" title="Владелец">${ICON.crown}</span>` : role === 'admin' ? `<span class="tile-chip admin" title="Администратор">${ICON.shield}</span>` : ''}
           ${participant.screenSharing ? `<span class="tile-chip live">LIVE</span>${streamViewersBadge(participant.id)}` : ''}
@@ -6053,6 +6251,8 @@ function renderParticipantProfile() {
   els.participantProfileAvatar.dataset.avatarId=normalizeAvatarId(p.avatarId);
   els.participantProfileAvatar.style.cssText=avatarInlineStyle(p.avatarId,p.name,p.avatarData);
   els.participantProfileAvatar.innerHTML=avatarContent(p.avatarId,p.name);
+  const hero=document.querySelector('.participant-profile-hero');
+  if (hero) { hero.style.cssText=bannerStyle(p.banner); hero.classList.toggle('has-banner', isMediaRef(p.banner)); }
   const volume=self?100:getPeerVolumePercent(p.id);
   els.participantProfileVolumeWrap.hidden=self; els.participantProfileVolume.value=String(volume); els.participantProfileVolumeValue.textContent=`${volume}%`;
   els.participantProfileMuteButton.hidden=self; els.participantProfileMuteButton.textContent=locallyMutedProfilePeers.has(p.id)?'Вернуть звук':'Отключить локально';

@@ -3731,7 +3731,7 @@ dependencies = [
 
 [[package]]
 name = "pulsewire"
-version = "3.7.3"
+version = "3.8.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3762,7 +3762,7 @@ dependencies = [
 
 [[package]]
 name = "pulsewire-core"
-version = "3.7.3"
+version = "3.8.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3777,6 +3777,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha2 0.10.9",
  "socket2 0.5.10",
  "subtle",
  "tokio",
@@ -3791,7 +3792,7 @@ dependencies = [
 
 [[package]]
 name = "pulsewire-host"
-version = "3.7.3"
+version = "3.8.0"
 dependencies = [
  "anyhow",
  "clap",

@@ -6,6 +6,7 @@
 //!   "Стать хостом" button and the headless `pulsewire-host` binary do.
 
 pub mod host;
+pub mod media_store;
 pub mod net;
 pub mod sfu;
 pub mod signalling;

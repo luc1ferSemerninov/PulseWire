@@ -794,3 +794,32 @@ output { font-size: 12.5px; font-weight: 600; color: var(--text); font-variant-n
 .meter { position: relative; overflow: visible; }
 .meter-fill { border-radius: 8px; }
 .meter::after { content: ""; position: absolute; left: 25%; top: -3px; bottom: -3px; width: 2px; border-radius: 1px; background: var(--text-2); opacity: .7; }
+
+/* ------------------------------------------------------------------ 3.8: banners & wallpaper */
+.voice-card-banner { position: absolute; inset: 0; z-index: -1; background: center / cover no-repeat; opacity: .5; }
+.voice-card-banner::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 30%, color-mix(in srgb, var(--surface) 85%, transparent)); }
+.voice-card.has-camera .voice-card-banner { display: none; }
+.voice-grid.with-screens .voice-card-banner { opacity: .35; }
+
+.profile-hero-banner.has-image { background-size: cover !important; background-position: center !important; opacity: 1; }
+.participant-profile-hero.has-banner { position: relative; overflow: hidden; background-size: cover; background-position: center; border-color: transparent; padding-top: 64px; }
+.participant-profile-hero.has-banner::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 20%, color-mix(in srgb, var(--surface-3) 92%, transparent) 70%); }
+.participant-profile-hero.has-banner > * { position: relative; }
+
+.profile-banner-editor, .wallpaper-editor { display: flex; align-items: center; gap: 12px; }
+.profile-banner-preview, .wallpaper-preview { flex: 1; min-width: 0; height: 84px; border-radius: var(--r-sm); border: 2px dashed var(--line-2); background: var(--surface-3) center / cover no-repeat; color: var(--text-3); font-size: 12.5px; display: grid; place-items: center; transition: border-color .15s; }
+.profile-banner-preview:hover, .wallpaper-preview:hover { border-color: var(--accent-line); color: var(--text-2); }
+.profile-banner-preview.has-image, .wallpaper-preview.has-image { border-style: solid; border-color: var(--line); }
+.profile-banner-preview.has-image span, .wallpaper-preview.has-image span { display: none; }
+.wallpaper-preview { height: 96px; }
+.profile-banner-actions, .wallpaper-actions { display: flex; flex-direction: column; gap: 6px; }
+
+/* wallpaper: picture behind everything, panels become frosted glass */
+html.has-wallpaper body { background: #000 var(--wallpaper) center / cover no-repeat fixed; }
+html.has-wallpaper body::before { content: ""; position: fixed; inset: 0; background: color-mix(in srgb, var(--bg) calc(var(--wallpaper-dim, .45) * 100%), transparent); pointer-events: none; z-index: 0; }
+html.has-wallpaper .app-shell { position: relative; z-index: 1; background: transparent; }
+html.has-wallpaper .main-panel { background: transparent; }
+html.has-wallpaper .sidebar, html.has-wallpaper .members-panel { background: color-mix(in srgb, var(--bg-2) 72%, transparent); backdrop-filter: blur(22px) saturate(1.2); }
+html.has-wallpaper .topbar { background: color-mix(in srgb, var(--bg) 40%, transparent); backdrop-filter: blur(14px); }
+html.has-wallpaper .voice-card { background: color-mix(in srgb, var(--surface) 78%, transparent); backdrop-filter: blur(12px); }
+html.has-wallpaper .user-panel { background: color-mix(in srgb, var(--bg) 55%, transparent); }

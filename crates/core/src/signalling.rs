@@ -10,7 +10,9 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::extract::{DefaultBodyLimit, Path};
+use axum::routing::{get, post};
+use crate::media_store::{is_media_ref, MediaStore, MAX_MEDIA_BYTES};
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use indexmap::IndexMap;
@@ -122,7 +124,7 @@ fn normalize_profile_key(v: &str) -> String {
 }
 pub fn avatar_data_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^data:image/(?:webp|png|jpeg);base64,[a-z0-9+/=]+$").unwrap())
+    RE.get_or_init(|| Regex::new(r"(?i)^(?:data:image/(?:webp|png|jpeg);base64,[a-z0-9+/=]+|media:[0-9a-f]{16})$").unwrap())
 }
 fn normalize_avatar_data(v: &str) -> String {
     if v.is_empty() || v.len() > 96 * 1024 {
@@ -133,6 +135,9 @@ fn normalize_avatar_data(v: &str) -> String {
     } else {
         String::new()
     }
+}
+fn normalize_banner(v: &str) -> String {
+    if is_media_ref(v) { v.to_string() } else { String::new() }
 }
 fn normalize_password(v: &str) -> String {
     take_chars(v, 72)
@@ -194,6 +199,8 @@ struct Client {
     display_name: Option<String>,
     avatar_id: String,
     avatar_data: String,
+    /// Profile banner: "" or `media:<id>`.
+    banner: String,
     profile_key: String,
     connected_at: i64,
     muted: bool,
@@ -274,6 +281,8 @@ pub struct SignallingServer {
     hub: Mutex<Hub>,
     shutdown: CancellationToken,
     started: Mutex<bool>,
+    /// Profile pictures / banners (`/media`).
+    media: MediaStore,
 }
 
 fn persistent_room_id(name: &str) -> String {
@@ -300,7 +309,7 @@ impl SignallingServer {
             rooms.insert(id, room);
         }
         let sfu = cfg.sfu.clone();
-        let server = Arc::new(SignallingServer { cfg, room_limit, persistent_names, hub: Mutex::new(Hub { rooms, clients: HashMap::new() }), shutdown: CancellationToken::new(), started: Mutex::new(false) });
+        let server = Arc::new(SignallingServer { cfg, room_limit, persistent_names, hub: Mutex::new(Hub { rooms, clients: HashMap::new() }), shutdown: CancellationToken::new(), started: Mutex::new(false), media: MediaStore::default() });
         if let Some(sfu) = sfu {
             let weak = Arc::downgrade(&server);
             sfu.set_output(Arc::new(move |to: &str, from: &str, kind: &str, data: Value| {
@@ -335,6 +344,8 @@ impl SignallingServer {
             .route("/update/manifest.json", get(manifest_handler))
             .route("/update/client-update.zip", get(package_handler))
             .route("/ws", get(ws_handler))
+            .route("/media", post(media_upload_handler).layer(DefaultBodyLimit::max(MAX_MEDIA_BYTES + 1024)))
+            .route("/media/:id", get(media_get_handler))
             .fallback(|| async { (StatusCode::NOT_FOUND, "PulseWire Host") })
             .with_state(self.clone());
         let token = self.shutdown.clone();
@@ -393,7 +404,7 @@ impl Hub {
         let room = room.or_else(|| c.room_id.as_ref().and_then(|r| self.rooms.get(r)));
         json!({
             "id": c.id, "name": c.display_name.clone().unwrap_or_else(|| "Безымянный пользователь".into()), "avatarId": c.avatar_id,
-            "avatarData": if c.avatar_id == "custom" { c.avatar_data.clone() } else { String::new() }, "profileKey": c.profile_key,
+            "avatarData": if c.avatar_id == "custom" { c.avatar_data.clone() } else { String::new() }, "banner": c.banner, "profileKey": c.profile_key,
             "connectedAt": c.connected_at, "muted": c.muted, "deafened": c.deafened, "screenSharing": c.screen_sharing, "camera": c.camera, "speaking": c.speaking,
             "serverMuted": c.server_muted, "watching": c.watching, "hostMedia": c.host_media, "role": room.map(|r| r.role_of(cid)).unwrap_or("member")
         })
@@ -552,6 +563,7 @@ impl SignallingServer {
             c.display_name = Some(display_name.clone());
             c.avatar_data = if avatar_id == "custom" { normalize_avatar_data(&s(payload.get("avatarData"))) } else { String::new() };
             c.avatar_id = avatar_id;
+            c.banner = normalize_banner(&s(payload.get("banner")));
             let pk = s(payload.get("profileKey"));
             c.profile_key = normalize_profile_key(if pk.is_empty() { &c.profile_key } else { &pk });
             c.muted = false;
@@ -901,6 +913,9 @@ impl SignallingServer {
                     c.avatar_data = if c.avatar_id == "custom" { normalize_avatar_data(if ad.is_empty() { &c.avatar_data } else { &ad }) } else { String::new() };
                     let pk = s(payload.get("profileKey"));
                     c.profile_key = normalize_profile_key(if pk.is_empty() { &c.profile_key } else { &pk });
+                    if let Some(b) = payload.get("banner").and_then(Value::as_str) {
+                        c.banner = normalize_banner(b);
+                    }
                 }
                 if let Some(rid) = room_id {
                     self.emit_room_state(hub, &rid, false);
@@ -937,7 +952,7 @@ impl SignallingServer {
         let mut hub = self.hub.lock().unwrap();
         hub.clients.insert(
             id.clone(),
-            Client { id: id.clone(), tx, room_id: None, display_name: None, avatar_id: "initials".into(), avatar_data: String::new(), profile_key: String::new(), connected_at: now_ms(), muted: false, deafened: false, screen_sharing: false, camera: false, speaking: false, server_muted: false, watching: vec![], host_media: false },
+            Client { id: id.clone(), tx, room_id: None, display_name: None, avatar_id: "initials".into(), avatar_data: String::new(), banner: String::new(), profile_key: String::new(), connected_at: now_ms(), muted: false, deafened: false, screen_sharing: false, camera: false, speaking: false, server_muted: false, watching: vec![], host_media: false },
         );
         hub.send(&id, "hello", json!({"id": id}));
         hub.send(&id, "rooms-updated", hub.public_rooms(self.room_limit));
@@ -997,9 +1012,32 @@ async fn config_handler(State(srv): State<Arc<SignallingServer>>, headers: Heade
             "roomMediaModeSwitch": false, "defaultRoomMediaMode": srv.cfg.default_media_mode, "turnCredentialExpiresAt": null, "maxRoomSize": srv.room_limit,
             "signalPort": srv.cfg.port, "updatesAvailable": updates, "updateVersion": srv.update_version(), "updateManifest": "/update/manifest.json",
             "defaultRooms": srv.persistent_names, "server": "pulsewire-rust",
-            "sfu": srv.cfg.sfu.is_some(), "mediaSfu": srv.cfg.sfu.is_some(), "sfuPorts": srv.cfg.sfu.as_ref().map(|s| { let (a, b) = s.port_range(); format!("{a}-{b}") })
+            "sfu": srv.cfg.sfu.is_some(), "mediaSfu": srv.cfg.sfu.is_some(), "mediaStore": true, "sfuPorts": srv.cfg.sfu.as_ref().map(|s| { let (a, b) = s.port_range(); format!("{a}-{b}") })
         }),
     )
+}
+
+/// `POST /media`: raw image bytes (sent as text/plain so browsers skip the
+/// CORS preflight) -> `{"id": "<16 hex>"}`.
+async fn media_upload_handler(State(srv): State<Arc<SignallingServer>>, body: axum::body::Bytes) -> Response {
+    match srv.media.put(body.to_vec()) {
+        Ok(id) => json_response(StatusCode::OK, json!({"ok": true, "id": id})),
+        Err(e) => json_response(StatusCode::BAD_REQUEST, json!({"ok": false, "error": e})),
+    }
+}
+
+async fn media_get_handler(State(srv): State<Arc<SignallingServer>>, Path(id): Path<String>) -> Response {
+    let Some((mime, bytes)) = srv.media.get(&id) else {
+        let mut res = (StatusCode::NOT_FOUND, "no such media").into_response();
+        res.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+        return res;
+    };
+    let mut res = bytes.into_response();
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    res
 }
 
 async fn health_handler(State(srv): State<Arc<SignallingServer>>) -> Response {

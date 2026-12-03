@@ -43,7 +43,8 @@ pub fn sanitize(patch: &Value) -> Map<String, Value> {
                 "displayName": take(g("displayName").trim(), 28),
                 "avatarId": take(if avatar_id.trim().is_empty() { "initials" } else { avatar_id.trim() }, 40),
                 "avatarData": if avatar.len() <= 96 * 1024 && avatar_data_regex().is_match(&avatar) { avatar } else { String::new() },
-                "profileKey": take(g("profileKey").trim(), 80)
+                "profileKey": take(g("profileKey").trim(), 80),
+                "banner": if pulsewire_core::media_store::is_media_ref(&g("banner")) { g("banner") } else { String::new() }
             }),
         );
     }
