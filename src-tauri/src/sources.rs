@@ -44,7 +44,7 @@ pub fn hwnd_from_source_id(id: &str) -> Option<isize> {
 }
 
 #[cfg(windows)]
-mod imp {
+pub mod imp {
     use windows::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::UI::WindowsAndMessaging::*;

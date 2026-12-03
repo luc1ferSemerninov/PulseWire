@@ -3,6 +3,7 @@
 
 mod app_mix;
 mod audio_apps;
+mod native_screen;
 mod process_audio;
 mod settings;
 mod sources;
@@ -215,7 +216,10 @@ fn start_process_audio(shared: &Arc<Shared>, source_id: &str) -> Result<Value, S
     let session_id = uuid::Uuid::new_v4().to_string();
     let id_bytes = session_id.as_bytes().to_vec();
     let events = shared.events.clone();
+    let tap_id = session_id.clone();
     let sink: process_audio::PcmSink = Box::new(move |pcm: &[u8]| {
+        // The native stream publisher encodes the same PCM itself.
+        native_screen::tap_pcm(&tap_id, pcm);
         if events.receiver_count() == 0 {
             return;
         }
@@ -286,6 +290,17 @@ pub async fn dispatch(shared: Arc<Shared>, command: &str, arg: Value) -> Result<
             }
             Ok(json!({"ok": ok}))
         }
+        "native-screen-supported" => Ok(native_screen::supported()),
+        "native-screen-sources" => Ok(Value::Array(tauri::async_runtime::spawn_blocking(native_screen::sources).await.map_err(|e| e.to_string())?)),
+        "native-screen-start" => {
+            let me = shared.clone();
+            native_screen::start(Arc::new(move |c: &str, p: Value| me.emit(c, p)), arg).await
+        }
+        "native-screen-answer" => native_screen::answer(arg).await,
+        "native-screen-ice" => native_screen::ice(arg).await,
+        "native-screen-update" => native_screen::update(arg).await,
+        "native-screen-stats" => native_screen::stats().await,
+        "native-screen-stop" => Ok(native_screen::stop_session(&arg_str()).await),
         "notify" => {
             use tauri_plugin_notification::NotificationExt;
             let title: String = arg.get("title").and_then(Value::as_str).unwrap_or("PulseWire").trim().chars().take(80).collect();
@@ -471,7 +486,10 @@ fn main() {
                         c.stop();
                     }
                     let host = shared.host.clone();
-                    tauri::async_runtime::block_on(async move { tokio::time::timeout(Duration::from_secs(2), host.stop()).await.ok() });
+                    tauri::async_runtime::block_on(async move {
+                        tokio::time::timeout(Duration::from_secs(2), native_screen::stop()).await.ok();
+                        tokio::time::timeout(Duration::from_secs(2), host.stop()).await.ok()
+                    });
                 }
             }
         });

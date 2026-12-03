@@ -381,6 +381,7 @@
               <div><label class="field-label" for="settingsScreenResolutionSelect">Разрешение</label><select id="settingsScreenResolutionSelect"><option value="source">Как у источника</option><option value="720p">1280×720</option><option value="1080p" selected>1920×1080</option><option value="1440p">2560×1440</option><option value="2160p">3840×2160</option></select></div>
               <div><label class="field-label" for="settingsScreenFpsSelect">FPS</label><select id="settingsScreenFpsSelect"><option value="30">30 FPS</option><option value="60">60 FPS</option></select></div>
               <div class="settings-grid-span"><label class="field-label" for="settingsScreenCodecSelect">Сжатие видео</label><select id="settingsScreenCodecSelect"><option value="h264">Обычное — H.264, кодирует видеокарта</option><option value="av1">Сильное — AV1, на ~30–40% меньше трафика, кодирует процессор</option></select><span class="stream-audio-hint">AV1 экономит трафик, но кодирует процессор: на ноутбуке во время игры может не хватить. Меняется со следующего запуска трансляции.</span></div>
+              <div class="settings-grid-span"><label class="field-label" for="settingsScreenEngineSelect">Захват трансляции</label><select id="settingsScreenEngineSelect"><option value="native">PulseWire — свой захват и кодер, приоритет у видеокарты (для игр)</option><option value="webview">Системный — через встроенный браузер (как раньше)</option></select><span class="stream-audio-hint">Свой захват держит ровный FPS, даже когда игра грузит видеокарту на 100%. Всегда H.264 на видеокарте, работает только через хост с SFU. Если не запустится, PulseWire сам переключится на системный.</span></div>
               <div class="settings-grid-span"><label class="field-label" for="settingsScreenPrioritySelect">Если канала не хватает</label><select id="settingsScreenPrioritySelect"><option value="fps">Плавность — держать FPS, разрешение может немного проседать</option><option value="resolution">Чёткость — держать разрешение, FPS может проседать</option></select></div>
               <div class="settings-grid-span"><div class="range-setting-head"><div><strong>Битрейт</strong><span>Можно поменять и во время активной трансляции через ⚙ Качество.</span></div><output id="settingsScreenBitrateValue">8 Мбит/с</output></div><input id="settingsScreenBitrateSlider" type="range" min="2" max="40" step="1" value="12" /></div>
             </div>
@@ -446,7 +447,7 @@
           <input id="screenBitrateSlider" type="range" min="2" max="40" step="1" value="12" />
           <output id="screenBitrateValue">8 Мбит/с</output>
         </div>
-        <p class="screen-fps-hint">По умолчанию 1080p / 60 FPS / 8 Мбит/с. WebRTC старается использовать аппаратный H.264/VP9, держит разрешение и при нехватке канала в первую очередь снижает FPS, а не превращает картинку в мыло.</p>
+        <p class="screen-fps-hint">По умолчанию 1080p / 60 FPS / 12 Мбит/с. Картинка выше разрешения источника не растягивается.</p>
       </div>
       <div id="screenSourceGrid" class="screen-source-picker"></div>
       

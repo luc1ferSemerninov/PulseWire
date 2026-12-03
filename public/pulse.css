@@ -521,7 +521,13 @@ output { font-size: 12.5px; font-weight: 600; color: var(--text); font-variant-n
 .audio-app-controls select { flex: 1; }
 
 .screen-picker-modal { width: min(760px, 100%); }
-.screen-source-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-top: 14px; }
+.screen-source-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-top: 14px; max-height: 46vh; overflow-y: auto; }
+.screen-source-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-height: 84px; padding: 12px 14px; text-align: left; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--surface-3); color: var(--text); cursor: pointer; }
+.screen-source-card:hover, .screen-source-card:focus-visible { border-color: var(--accent); background: var(--surface-2); }
+.screen-source-card svg { width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 1.8; }
+.screen-source-card strong { font-size: 13px; font-weight: 600; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
+.screen-source-card small { font-size: 11px; color: var(--text-3); }
+.screen-source-group { grid-column: 1 / -1; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); margin-top: 4px; }
 
 /* ------------------------------------------------------------------ settings */
 .settings-hub-modal { width: min(960px, 100%); height: min(680px, calc(100vh - 48px)); padding: 0; display: grid; grid-template-columns: 220px minmax(0, 1fr); overflow: hidden; }
