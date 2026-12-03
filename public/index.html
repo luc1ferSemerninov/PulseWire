@@ -161,8 +161,8 @@
       <label class="field-label custom-avatar-label">Своя аватарка</label>
       <div class="custom-avatar-editor">
         <button id="customAvatarPreview" class="custom-avatar-preview" type="button" title="Использовать свою аватарку"><span>+</span></button>
-        <div class="custom-avatar-copy"><strong>Загрузить свою картинку</strong><span id="customAvatarState">GIF анимируется · PNG / JPG / WebP</span><div class="custom-avatar-actions"><button id="chooseCustomAvatarButton" class="secondary" type="button">Выбрать файл</button><button id="removeCustomAvatarButton" class="ghost-button" type="button" disabled>Убрать</button></div></div>
-        <input id="customAvatarInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+        <div class="custom-avatar-copy"><strong>Загрузить свою картинку</strong><span id="customAvatarState">GIF и MP4 анимируются · PNG / JPG / WebP</span><div class="custom-avatar-actions"><button id="chooseCustomAvatarButton" class="secondary" type="button">Выбрать файл</button><button id="removeCustomAvatarButton" class="ghost-button" type="button" disabled>Убрать</button></div></div>
+        <input id="customAvatarInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime" hidden />
       </div>
       <label class="field-label">Фон профиля</label>
       <div class="profile-banner-editor">
@@ -171,9 +171,9 @@
           <button id="chooseProfileBannerButton" class="secondary" type="button">Выбрать</button>
           <button id="removeProfileBannerButton" class="ghost-button" type="button" disabled>Убрать</button>
         </div>
-        <input id="profileBannerInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+        <input id="profileBannerInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime" hidden />
       </div>
-      <p class="profile-hint">GIF и анимированный WebP до 4 МБ остаются анимированными — для аватарки и для фона. Фон видят все: в твоей карточке и на твоей плитке в голосе.</p>
+      <p class="profile-hint">GIF, MP4 и анимированный WebP остаются анимированными — для аватарки и для фона (из видео берутся первые 6 секунд). Фон видят все: в твоей карточке и на твоей плитке в голосе.</p>
       <div class="modal-actions">
         <button class="secondary close-modal" data-close="profileModal">Отмена</button>
         <button id="saveProfileButton" class="primary">Сохранить профиль</button>
@@ -316,11 +316,11 @@
               </div>
             </section>
             <div class="settings-card">
-              <div><strong>Обои</strong><span>Своя картинка или GIF за интерфейсом. Видишь только ты.</span></div>
+              <div><strong>Обои</strong><span>Своя картинка, GIF или видео (MP4) за интерфейсом. Видишь только ты.</span></div>
               <div class="wallpaper-editor">
                 <button id="wallpaperPreview" class="wallpaper-preview" type="button" title="Выбрать обои"><span>+ Выбрать картинку</span></button>
                 <div class="wallpaper-actions"><button id="chooseWallpaperButton" class="secondary" type="button">Выбрать</button><button id="removeWallpaperButton" class="ghost-button" type="button" disabled>Убрать</button></div>
-                <input id="wallpaperInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+                <input id="wallpaperInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm" hidden />
               </div>
               <div id="wallpaperDimRow" class="range-setting" hidden><div class="range-setting-head"><div><strong>Затемнение</strong><span>Чтобы текст читался поверх картинки</span></div><output id="wallpaperDimValue">45%</output></div><input id="wallpaperDimSlider" type="range" min="0" max="90" step="5" value="45" /></div>
             </div>

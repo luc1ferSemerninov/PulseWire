@@ -114,6 +114,8 @@ const ICON = {
   vol: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
   volOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>',
   volNone: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M4 4l16 16"/></svg>',
+  zoomIn: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/></svg>',
+  zoomOut: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg>',
   focus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>',
   pip: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="15" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1.2"/></svg>',
   gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
@@ -756,9 +758,12 @@ async function handleProfileBannerFile() {
   if (els.profileBannerInput) els.profileBannerInput.value = '';
   if (!file) return;
   try {
-    if (!/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) throw new Error('нужен GIF, PNG, JPG или WebP');
-    const animated = await isAnimatedImage(file);
-    const blob = animated ? file : await scaleImageToBlob(file, 1200, 480);
+    const isVideo = /^video\//i.test(file.type || '');
+    if (!isVideo && !/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) throw new Error('нужен GIF, MP4, PNG, JPG или WebP');
+    if (isVideo) toast('Делаю анимированный фон из видео…', 'muted');
+    const animated = isVideo || await isAnimatedImage(file);
+    let blob = isVideo ? await videoToGif(file, { width: 480, height: 192, fps: 10, maxSeconds: 6 }) : animated ? file : await scaleImageToBlob(file, 1200, 480);
+    if (isVideo && blob.size > MEDIA_MAX_BYTES) blob = await videoToGif(file, { width: 360, height: 144, fps: 8, maxSeconds: 5 });
     if (blob.size > MEDIA_MAX_BYTES) throw new Error('анимированный фон до 4 МБ');
     toast('Загружаю фон профиля…', 'muted');
     pendingProfileBanner = await uploadMedia(blob);
@@ -778,7 +783,10 @@ function applyWallpaper() {
   else root.style.removeProperty('--wallpaper');
   root.style.setProperty('--wallpaper-dim', String(wallpaperDim / 100));
   if (els.wallpaperPreview) {
-    els.wallpaperPreview.style.backgroundImage = wallpaperUrl ? `url("${wallpaperUrl}")` : '';
+    const isVideo = document.documentElement.classList.contains('wallpaper-video');
+    els.wallpaperPreview.style.backgroundImage = wallpaperUrl && !isVideo ? `url("${wallpaperUrl}")` : '';
+    els.wallpaperPreview.querySelector('span').textContent = isVideo ? '▶ Видео-обои' : '+ Выбрать картинку';
+    els.wallpaperPreview.classList.toggle('is-video', isVideo);
     els.wallpaperPreview.classList.toggle('has-image', Boolean(wallpaperUrl));
   }
   if (els.removeWallpaperButton) els.removeWallpaperButton.disabled = !wallpaperUrl;
@@ -787,11 +795,21 @@ function applyWallpaper() {
 }
 
 async function loadWallpaper() {
+  let isVideo = false;
   try {
     const blob = await mediaDbGet('wallpaper');
     if (wallpaperUrl) URL.revokeObjectURL(wallpaperUrl);
     wallpaperUrl = blob ? URL.createObjectURL(blob) : '';
+    isVideo = Boolean(blob && /^video\//i.test(blob.type || ''));
   } catch { wallpaperUrl = ''; }
+  // Video wallpaper: a muted looping <video> behind the interface.
+  let video = document.getElementById('wallpaperVideo');
+  if (isVideo && wallpaperUrl) {
+    if (!video) { video = document.createElement('video'); video.id = 'wallpaperVideo'; video.muted = true; video.loop = true; video.autoplay = true; video.playsInline = true; document.body.prepend(video); }
+    video.src = wallpaperUrl;
+    video.play().catch(() => {});
+  } else video?.remove();
+  document.documentElement.classList.toggle('wallpaper-video', isVideo && Boolean(wallpaperUrl));
   applyWallpaper();
 }
 
@@ -800,10 +818,11 @@ async function handleWallpaperFile() {
   if (els.wallpaperInput) els.wallpaperInput.value = '';
   if (!file) return;
   try {
-    if (!/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) throw new Error('нужен GIF, PNG, JPG или WebP');
-    const animated = await isAnimatedImage(file);
+    const isVideo = /^video\//i.test(file.type || '');
+    if (!isVideo && !/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) throw new Error('нужен MP4, GIF, PNG, JPG или WebP');
+    const animated = isVideo || await isAnimatedImage(file);
     const blob = animated ? file : await scaleImageToBlob(file, 2560, 1440, 'image/jpeg', 0.88);
-    if (blob.size > 30 * 1024 * 1024) throw new Error('файл больше 30 МБ');
+    if (blob.size > 200 * 1024 * 1024) throw new Error('файл больше 200 МБ');
     await mediaDbPut('wallpaper', blob);
     await loadWallpaper();
     toast('Обои поставлены');
@@ -827,6 +846,122 @@ function bindProfileMediaUi() {
     applyWallpaper();
   });
   loadWallpaper();
+}
+
+// ---------------------------------------------------------------- video -> GIF
+// MP4 / WebM avatars and banners: CSS backgrounds cannot play video, so the
+// clip is turned into an animated GIF here (frames grabbed while it plays,
+// one 256-colour palette, LZW) and then handled like any animated picture.
+function gifLzw(pixels, minCodeSize = 8) {
+  const clear = 1 << minCodeSize, eoi = clear + 1;
+  let codeSize = minCodeSize + 1, next = eoi + 1;
+  const dict = new Map();
+  const out = [];
+  let cur = 0, bits = 0;
+  const write = code => { cur |= code << bits; bits += codeSize; while (bits >= 8) { out.push(cur & 255); cur >>>= 8; bits -= 8; } };
+  write(clear);
+  let prefix = pixels[0];
+  for (let i = 1; i < pixels.length; i++) {
+    const k = pixels[i];
+    const key = prefix * 256 + k;
+    const found = dict.get(key);
+    if (found !== undefined) { prefix = found; continue; }
+    write(prefix);
+    if (next < 4096) {
+      if (next >= (1 << codeSize) && codeSize < 12) codeSize++;
+      dict.set(key, next++);
+    } else {
+      write(clear);
+      dict.clear();
+      codeSize = minCodeSize + 1;
+      next = eoi + 1;
+    }
+    prefix = k;
+  }
+  write(prefix);
+  if (next >= (1 << codeSize) && codeSize < 12) codeSize++;
+  write(eoi);
+  if (bits > 0) out.push(cur & 255);
+  const blocks = [minCodeSize];
+  for (let i = 0; i < out.length; i += 255) {
+    const chunk = out.slice(i, i + 255);
+    blocks.push(chunk.length, ...chunk);
+  }
+  blocks.push(0);
+  return blocks;
+}
+
+function encodeGif(frames, width, height, delayCs) {
+  // palette: most common 15-bit colours over all frames (sampled)
+  const hist = new Uint32Array(32768);
+  for (const data of frames) for (let i = 0; i < data.length; i += 8) hist[((data[i] >> 3) << 10) | ((data[i + 1] >> 3) << 5) | (data[i + 2] >> 3)]++;
+  const keys = [...hist.keys()].filter(k => hist[k]).sort((a, b) => hist[b] - hist[a]).slice(0, 256);
+  while (keys.length < 256) keys.push(0);
+  const pal = keys.map(k => [((k >> 10) << 3) | 4, (((k >> 5) & 31) << 3) | 4, ((k & 31) << 3) | 4]);
+  const cache = new Int16Array(32768).fill(-1);
+  const nearest = key => {
+    if (cache[key] >= 0) return cache[key];
+    const r = ((key >> 10) << 3) | 4, g = (((key >> 5) & 31) << 3) | 4, b = ((key & 31) << 3) | 4;
+    let best = 0, bestD = Infinity;
+    for (let i = 0; i < 256; i++) { const p = pal[i]; const d = (p[0] - r) ** 2 * 3 + (p[1] - g) ** 2 * 4 + (p[2] - b) ** 2 * 2; if (d < bestD) { bestD = d; best = i; } }
+    cache[key] = best;
+    return best;
+  };
+  const bytes = [];
+  const push = (...v) => bytes.push(...v);
+  const u16 = v => [v & 255, (v >> 8) & 255];
+  push(...[...'GIF89a'].map(c => c.charCodeAt(0)), ...u16(width), ...u16(height), 0xF7, 0, 0);
+  for (const p of pal) push(p[0], p[1], p[2]);
+  push(0x21, 0xFF, 0x0B, ...[...'NETSCAPE2.0'].map(c => c.charCodeAt(0)), 0x03, 0x01, 0, 0, 0);
+  const indices = new Uint8Array(width * height);
+  for (const data of frames) {
+    for (let i = 0, j = 0; i < data.length; i += 4, j++) indices[j] = nearest(((data[i] >> 3) << 10) | ((data[i + 1] >> 3) << 5) | (data[i + 2] >> 3));
+    push(0x21, 0xF9, 0x04, 0x04, ...u16(delayCs), 0, 0);
+    push(0x2C, 0, 0, 0, 0, ...u16(width), ...u16(height), 0);
+    const lzw = gifLzw(indices);
+    for (let i = 0; i < lzw.length; i += 65536) bytes.push(...lzw.slice(i, i + 65536));
+  }
+  push(0x3B);
+  return new Blob([new Uint8Array(bytes)], { type: 'image/gif' });
+}
+
+async function videoToGif(file, { size = 160, fps = 12, maxSeconds = 6, width = size, height = size } = {}) {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.muted = true; video.playsInline = true; video.preload = 'auto'; video.src = url;
+  try {
+    await new Promise((resolve, reject) => { video.onloadeddata = resolve; video.onerror = () => reject(new Error('видео не открылось (нужен MP4 или WebM)')); setTimeout(() => reject(new Error('видео не загрузилось')), 15000); });
+    const canvas = document.createElement('canvas');
+    canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const s = Math.max(width / vw, height / vh);
+    const dw = vw * s, dh = vh * s;
+    const frames = [];
+    const step = 1 / fps;
+    let nextAt = 0;
+    await video.play();
+    await new Promise(resolve => {
+      const grab = () => {
+        const t = video.currentTime;
+        if (t >= nextAt || frames.length === 0) {
+          ctx.drawImage(video, (width - dw) / 2, (height - dh) / 2, dw, dh);
+          frames.push(ctx.getImageData(0, 0, width, height).data);
+          nextAt += step;
+        }
+        if (video.ended || t >= maxSeconds || frames.length >= fps * maxSeconds) return resolve();
+        if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(grab); else setTimeout(grab, 1000 / (fps * 2));
+      };
+      video.onended = () => resolve();
+      grab();
+    });
+    video.pause();
+    if (frames.length < 2) throw new Error('слишком короткое видео');
+    return encodeGif(frames, width, height, Math.max(2, Math.round(100 / fps)));
+  } finally {
+    URL.revokeObjectURL(url);
+    video.removeAttribute('src');
+  }
 }
 
 const AVATAR_PACK = [
@@ -1359,6 +1494,8 @@ function bindUi() {
   els.screenGrid.addEventListener('input', handleScreenGridInput);
   els.screenGrid.addEventListener('dblclick', handleScreenGridDoubleClick);
   els.screenGrid.addEventListener('contextmenu', handleScreenGridContextMenu);
+  els.screenGrid.addEventListener('wheel', handleStreamZoomWheel, { passive: false });
+  els.screenGrid.addEventListener('pointerdown', handleStreamPanStart);
   bindCameraUi();
   bindProfileMediaUi();
   els.streamContextMenu?.addEventListener('click', handleStreamMenuClick);
@@ -2579,8 +2716,16 @@ async function handleCustomAvatarFile() {
   const file = els.customAvatarInput?.files?.[0];
   if (!file) return;
   try {
-    if (!/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) throw new Error('Нужен GIF, PNG, JPG или WebP');
-    if (await isAnimatedImage(file)) {
+    if (/^video\//i.test(file.type || '')) {
+      toast('Делаю анимированную аватарку из видео…', 'muted');
+      let gif = await videoToGif(file, { size: 160, fps: 12, maxSeconds: 6 });
+      if (gif.size > MEDIA_MAX_BYTES) gif = await videoToGif(file, { size: 120, fps: 10, maxSeconds: 5 });
+      if (gif.size > MEDIA_MAX_BYTES) throw new Error('видео слишком пёстрое, возьми покороче');
+      pendingCustomAvatarData = await uploadMedia(gif);
+      await mediaDbPut('avatar', gif).catch(() => {});
+    } else if (!/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) {
+      throw new Error('Нужен GIF, MP4, PNG, JPG или WebP');
+    } else if (await isAnimatedImage(file)) {
       // Animated: kept as is (GIF / animated WebP) and stored on the host.
       if (file.size > MEDIA_MAX_BYTES) throw new Error('Анимированная аватарка до 4 МБ');
       toast('Загружаю анимированную аватарку…', 'muted');
@@ -2630,7 +2775,7 @@ function renderCustomAvatarState() {
   els.customAvatarPreview.classList.toggle('has-image', hasCustom);
   els.customAvatarPreview.innerHTML = hasCustom ? '' : '<span>+</span>';
   els.customAvatarPreview.style.cssText = hasCustom ? avatarInlineStyle('custom', displayName || 'P2P', pendingCustomAvatarData) : '';
-  if (els.customAvatarState) els.customAvatarState.textContent = hasCustom ? (isMediaRef(pendingCustomAvatarData) ? 'Анимированная аватарка готова' : 'Своя картинка готова · 256×256 WebP') : 'GIF анимируется · PNG / JPG / WebP';
+  if (els.customAvatarState) els.customAvatarState.textContent = hasCustom ? (isMediaRef(pendingCustomAvatarData) ? 'Анимированная аватарка готова' : 'Своя картинка готова · 256×256 WebP') : 'GIF и MP4 анимируются · PNG / JPG / WebP';
   if (els.removeCustomAvatarButton) els.removeCustomAvatarButton.disabled = !hasCustom;
   renderProfileHero();
 }
@@ -5739,7 +5884,7 @@ function renderScreenGrid() {
 
   const existing = new Map([...els.screenGrid.querySelectorAll('.screen-tile')].map(tile => [tile.dataset.participantId, tile]));
   const desiredIds = new Set(sharing.map(participant => participant.id));
-  for (const [id, tile] of existing) if (!desiredIds.has(id)) tile.remove();
+  for (const [id, tile] of existing) if (!desiredIds.has(id)) { tile.remove(); streamZoom.delete(id); }
 
   for (const participant of sharing) {
     const isSelf = participant.id === socket?.id;
@@ -5764,6 +5909,9 @@ function renderScreenGrid() {
             <output>100%</output>
           </div>
           <span class="screen-toolbar-spacer"></span>
+          <button data-screen-action="zoom-out" class="icon-stream-action zoom-only" title="Уменьшить">${ICON.zoomOut}</button>
+          <button data-screen-action="zoom-reset" class="zoom-badge zoom-only" title="Сбросить зум">100%</button>
+          <button data-screen-action="zoom-in" class="icon-stream-action" title="Увеличить (колесо мыши над стримом)">${ICON.zoomIn}</button>
           <button data-screen-action="quality" class="local-stream-only icon-stream-action" title="Качество трансляции">${ICON.gear}</button>
           <button data-screen-action="hide-self-preview" class="local-stream-only icon-stream-action" title="Скрыть свой предпросмотр">${ICON.eyeOff}</button>
           <button data-screen-action="stop-watching" class="remote-stream-only icon-stream-action" title="Перестать смотреть">${ICON.eyeOff}</button>
@@ -5847,6 +5995,13 @@ async function runScreenAction(action, peerId) {
   const tile = peerId ? els.screenGrid.querySelector(`.screen-tile[data-participant-id="${cssEscape(peerId)}"]`) : null;
   const video = tile?.querySelector('video');
   if (!tile || !peerId || !video) return;
+  if (action === 'zoom-in' || action === 'zoom-out' || action === 'zoom-reset') {
+    const rect = tile.getBoundingClientRect();
+    const z = streamZoom.get(peerId) || { scale: 1, x: 0, y: 0 };
+    const next = action === 'zoom-reset' ? 1 : z.scale * (action === 'zoom-in' ? 1.5 : 1 / 1.5);
+    zoomStreamAt(tile, next, rect.width / 2, rect.height / 2);
+    return;
+  }
 
   if (action === 'fullscreen') {
     try {
@@ -5945,6 +6100,8 @@ function buildStreamMenu(peerId) {
         + streamMenuItem('mute', muted ? ICON.volOff : ICON.vol, 'Звук стрима', streamMenuToggle(!muted)) : streamMenuItem('noop', ICON.volNone, 'В стриме нет звука', '', 'disabled'))
       + '<div class="ctx-sep"></div>'
       + streamMenuItem('focus', ICON.focus, focusedScreenPeerId === peerId ? 'Вернуть общий вид' : 'Фокус на стриме')
+      + streamMenuItem('zoom-in', ICON.zoomIn, 'Увеличить', '<kbd>колесо</kbd>')
+      + ((streamZoom.get(peerId)?.scale || 1) > 1 ? streamMenuItem('zoom-reset', ICON.zoomOut, `Сбросить зум · ${Math.round(streamZoom.get(peerId).scale * 100)}%`) : '')
       + streamMenuItem('pip', ICON.pip, 'Картинка в картинке')
       + streamMenuItem('fullscreen', ICON.full, 'Полный экран', '<kbd>2×клик</kbd>')
       + '<div class="ctx-sep"></div>'
@@ -6069,6 +6226,73 @@ async function handleStreamMenuClick(event) {
   if (action === 'more') { openLiveStreamSettings(); return; }
   if (action === 'stop') { await stopScreenShare(); return; }
   await runScreenAction(action, peerId);
+}
+
+// ---------------------------------------------------------------- zoom & pan
+// Wheel over a stream zooms toward the cursor (up to x6); when zoomed, drag
+// to move around. Nothing changes for the streamer: it is only this viewer's view.
+const streamZoom = new Map(); // peerId -> { scale, x, y }
+const STREAM_ZOOM_MAX = 6;
+
+function applyStreamZoom(tile) {
+  const id = tile?.dataset.participantId;
+  const video = tile?.querySelector('video');
+  if (!id || !video) return;
+  const z = streamZoom.get(id) || { scale: 1, x: 0, y: 0 };
+  const zoomed = z.scale > 1.001;
+  video.style.transformOrigin = '0 0';
+  video.style.transform = zoomed ? `translate(${z.x}px, ${z.y}px) scale(${z.scale})` : '';
+  tile.classList.toggle('zoomed', zoomed);
+  const badge = tile.querySelector('.zoom-badge');
+  if (badge) badge.textContent = `${Math.round(z.scale * 100)}%`;
+}
+
+function zoomStreamAt(tile, nextScale, px, py) {
+  const id = tile.dataset.participantId;
+  const rect = tile.getBoundingClientRect();
+  const z = streamZoom.get(id) || { scale: 1, x: 0, y: 0 };
+  const scale = Math.max(1, Math.min(STREAM_ZOOM_MAX, nextScale));
+  // keep the point under the cursor where it is
+  let x = px - (px - z.x) * (scale / z.scale);
+  let y = py - (py - z.y) * (scale / z.scale);
+  x = Math.min(0, Math.max(rect.width - rect.width * scale, x));
+  y = Math.min(0, Math.max(rect.height - rect.height * scale, y));
+  if (scale <= 1.001) streamZoom.delete(id); else streamZoom.set(id, { scale, x, y });
+  applyStreamZoom(tile);
+}
+
+function handleStreamZoomWheel(event) {
+  const tile = event.target.closest('.screen-tile');
+  if (!tile || event.target.closest('.screen-toolbar, .screen-label')) return;
+  event.preventDefault();
+  const rect = tile.getBoundingClientRect();
+  const z = streamZoom.get(tile.dataset.participantId) || { scale: 1 };
+  const factor = Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0022));
+  zoomStreamAt(tile, z.scale * factor, event.clientX - rect.left, event.clientY - rect.top);
+}
+
+function handleStreamPanStart(event) {
+  if (event.button !== 0) return;
+  const tile = event.target.closest('.screen-tile');
+  if (!tile || event.target.closest('.screen-toolbar, .screen-label')) return;
+  const id = tile.dataset.participantId;
+  const z = streamZoom.get(id);
+  if (!z) return;
+  event.preventDefault();
+  const start = { px: event.clientX, py: event.clientY, x: z.x, y: z.y };
+  tile.classList.add('panning');
+  try { tile.setPointerCapture(event.pointerId); } catch {}
+  const move = e => {
+    const cur = streamZoom.get(id); if (!cur) return;
+    const rect = tile.getBoundingClientRect();
+    cur.x = Math.min(0, Math.max(rect.width - rect.width * cur.scale, start.x + e.clientX - start.px));
+    cur.y = Math.min(0, Math.max(rect.height - rect.height * cur.scale, start.y + e.clientY - start.py));
+    applyStreamZoom(tile);
+  };
+  const up = () => { tile.classList.remove('panning'); tile.removeEventListener('pointermove', move); tile.removeEventListener('pointerup', up); tile.removeEventListener('pointercancel', up); };
+  tile.addEventListener('pointermove', move);
+  tile.addEventListener('pointerup', up);
+  tile.addEventListener('pointercancel', up);
 }
 
 function handleScreenGridDoubleClick(event) {

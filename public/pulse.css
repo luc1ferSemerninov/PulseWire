@@ -823,3 +823,16 @@ html.has-wallpaper .sidebar, html.has-wallpaper .members-panel { background: col
 html.has-wallpaper .topbar { background: color-mix(in srgb, var(--bg) 40%, transparent); backdrop-filter: blur(14px); }
 html.has-wallpaper .voice-card { background: color-mix(in srgb, var(--surface) 78%, transparent); backdrop-filter: blur(12px); }
 html.has-wallpaper .user-panel { background: color-mix(in srgb, var(--bg) 55%, transparent); }
+
+/* stream zoom */
+.screen-tile .zoom-only { display: none; }
+.screen-tile.zoomed .zoom-only { display: grid; }
+.zoom-badge { min-width: 52px; height: 36px; padding: 0 8px; border-radius: 10px; place-items: center; color: #fff; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; background: rgba(255,255,255,.1); backdrop-filter: blur(10px); }
+.zoom-badge:hover { background: rgba(255,255,255,.22); }
+.screen-tile.zoomed video { cursor: grab; will-change: transform; }
+.screen-tile.panning video { cursor: grabbing; }
+.screen-tile.zoomed .screen-label::after { content: "зум"; margin-left: 2px; padding: 1px 6px; border-radius: 6px; background: rgba(255,255,255,.18); font-size: 10px; font-weight: 700; }
+#wallpaperVideo { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: -1; pointer-events: none; }
+html.wallpaper-video body { background: #000; }
+.wallpaper-preview.is-video { background: linear-gradient(135deg, var(--surface-2), var(--surface-3)); color: var(--text-2); border-style: solid; }
+.wallpaper-preview.is-video span { display: inline !important; }
